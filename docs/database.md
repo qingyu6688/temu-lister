@@ -13,6 +13,10 @@
 | `publish_tasks` | 发布任务，保留标题、货号、目录、店铺和站点快照 | 已关联商品的 `(product_id, shop_id, site)` 唯一，非空字符串的 `remote_task_id` 唯一 |
 | `publish_attempts` | 每次提交的时间和结果 | 随任务级联删除 |
 | `retired_publish_receipts` | 重试前的旧回执及同一采集箱已排除的历史回执 | 主键 `remote_task_id`，`task_id` 外键随任务级联删除，`retired_at` 记录归档时间 |
+| `publish_batches` | 发布批次、店铺与站点 | 一批对应多轮，编号与导入批次独立 |
+| `publish_runs` | 轮次、起止时间、状态与停止说明 | `(batch_id, number)` 唯一，运行中的轮次至多一个 |
+| `publish_batch_items` | 保存确认商品的名称、货号、箱号及实际开始轮次 | 同批商品唯一，删除时关联编号置空，`attempt_id` 唯一 |
+| `publish_run_items` | 每轮确认的商品及顺序 | `(run_id, item_id)` 为主键，每轮位置唯一 |
 | `events` | 操作记录 | 商品删除后保留记录，`product_id` 置空 |
 | `schema_migrations` | 已执行的迁移 | 主键 `version` |
 
@@ -37,6 +41,12 @@
 每次联网提交前，先写任务和一条 `submitting` 尝试。新款收到创建回执后单独提交事务，写入目标任务的 `collect_box_id`，仅当商品的采集箱 ID 为空时补上。此时仍在提交，按店铺和站点查看任务才能判断实际结果。
 
 尝试结果 `accepted` 表示已受理，`rejected` 和 `unsent` 分别表示被拒绝和未发出，`unknown` 表示待核对。重启时将中断的尝试置为 `unknown`，对应任务置为 `publish_unknown`。已保存的采集箱 ID 保留，迟到回执不能覆盖已恢复的尝试。
+
+## 0.7.0 发布批次
+
+新增迁移 `0005_publish_batches.sql`。保留旧任务与尝试，不从历史任务反推缺失清单。批次明细在首次确认时记录，某款开始时更新为本轮确认过的标题、货号和箱号，之后只依据对应尝试补充回执。原商品删除后，历史回执仍由尝试编号关联。
+
+视图 `publish_batch_progress` 按本批次首轮与其他批次的实际尝试比较，排除目标相同且另行处理过的商品。未开始数包含已删除款，可核对数排除这部分。读取只看本机数据，提交前还要复查商品和发布锁。中断恢复不会发起网络请求。
 
 ## 0.6.0 批量校验
 

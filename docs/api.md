@@ -40,6 +40,9 @@
 | `publish.start` | `ids`、`shopId`、`site`、`planToken` | **启动真实提交队列**。复核本批内容，返回队列状态 |
 | `publish.queue` / `publish.stop` | — | 读取进度 / 停止后续提交，等待在途商品返回 |
 | `publish.sync` | — | 读取妙手记录并更新本地，返回 `total`、`updated`、`added`、`complete` |
+| `publish.batches` | — | 按最近一轮倒序返回全部本机发布批次 |
+| `publish.batch` | `batchId` | 批次汇总、各轮历史和逐款回执 |
+| `publish.exportBatch` | `batchId`、可选 `path` | 导出原批次全部明细，返回 `{path}`。路径为空写入本机 exports，指定路径须以 .csv 结尾 |
 | `publish.tasks` / `publish.export` | 无 / `path` | 返回全部任务及 `canRelease` 等字段 / 导出全部任务 CSV |
 | `publish.release` | `id` | 以本地任务编号申请人工解锁，成功后标记为发布失败，不会自动重发 |
 | `publish.openEditor` | `id` | 在专用浏览器打开妙手编辑页，只允许妙手域名 |
@@ -60,7 +63,7 @@
 2. 界面只按原顺序提交 `blockers` 为空的商品编号，并带回原目标和 `planToken`。该值是模板及可提交款式的 SHA-256 摘要。直发款纳入标题、货号和有序图片信息，含实际使用的通用图。每张图片取编号、路径和实际文件内容的 SHA-256。排队时只保留摘要，轮到上传时逐张复核并把同一份字节交给文件输入框。沿用采集箱的款式只纳入商品编号和采集箱 ID。
 3. 开始时重新检查目标、图片和防重条件。任一款被拦截或摘要有变化，整批退回重新核对。队列按确认时的配置逐款处理，`accepted` 只表示妙手已受理，发布结果需回查。
 
-当前确认页缺少 `planToken` 时会停止提交。后端仍兼容未传摘要的旧调用，这类调用无法比较确认前后的内容。
+当前确认页缺少 `planToken` 时会停止提交。普通新批次仍兼容未传摘要的旧调用，这类调用无法比较确认前后的内容。
 
 ### 1.2 回查与解除锁定
 
@@ -69,6 +72,16 @@
 回查优先匹配远端任务号，再按同店采集箱匹配，核对站点和本次提交时间。没有箱号的本机待核对任务，只有在查全、同店同站点且同标题的本地和远端候选都唯一时才关联。过期回执不参与重试匹配。
 
 仅本机 `publish_unknown` 且无远端任务号、平台商品号和远端状态的任务可申请解锁。须在最近一次尝试开始至少 2 分钟后发起完整回查，并确认没有匹配或可疑记录。提前回查后只等待不会生效。后端在写入事务中再次核对，回查失败或 `complete=false` 时不能沿用上次结果。
+
+### 1.3 批次与续跑
+
+批次编号为正整数。列表和详情提供 `id`、`shopId/shopName`、`site/siteName`、`createdAt/updatedAt`、`state`、`total`、`pending`、`resumable` 和 `rounds`。状态取最近一轮，可为运行中 `running`、已停止 `stopped`、中断 `interrupted`、本轮结束 `completed`。本轮结束后仍可能有缺资料的未开始款，不能据此判断最终上架结果。
+
+- 详情的 `runs` 按轮次排序。每轮含 `id, number, state, createdAt, finishedAt, total, started, note`，其中 `started` 为已登记尝试数。
+- `items` 按原批顺序返回 `productId, folderName, title, sku, round, outcome, collectBoxId, message, reason, resumable, updatedAt`。已删除商品编号为空。提交回执可能是 `pending, submitting, accepted, rejected, unknown, unsent, skipped`。只有 `pending` 且 `resumable` 为真的行可进入续跑核对。运行期间不可续跑。
+- `publish.plan` 或 `batch.start` 的 `plan` 类型可额外传 `resumeBatchId` 和全部可核对的原序编号。返回计划会带同一批次编号。后端限制原店铺和站点，按当前模板和资料重新计算阻断项。
+- `publish.start` 续跑须传同一 `resumeBatchId`、`shopId`、`site`、`planToken` 及全部通过核对的原序 `ids`。摘要同时绑定批次、轮次和未开始款范围。普通计划、旧轮计划和跨批计划不能互换。复核变化需重新确认，接口不会重试提交。
+- `publish.queue` 在成功入队后增加 `batchId`，可据此打开对应批次。新批次调用省略 `resumeBatchId`，不传空值。发布队列运行时 `products.delete` 会被拒绝。
 
 ## 2. 妙手开放平台
 
@@ -89,6 +102,6 @@
 
 新款通过网页先创建采集箱商品，保存箱号后再提交发布。已有采集箱商品仅在保存的站点列表恰好包含目标站点一项时，才通过开放接口提交。
 
-**验证边界**　0.6.0 未实发。历史演练脚本 `backend/tools/rehearse_publish.py` 会真实上传图片，创建和发布使用模拟回执，不属于离线测试。
+**验证边界**　0.7.0 未实发。历史演练脚本 `backend/tools/rehearse_publish.py` 会真实上传图片，创建和发布使用模拟回执，不属于离线测试。
 
 登录信息存在数据目录的 `miaoshou-session.bin`，用 DPAPI 加密。妙手的自动登录凭证每用一次就换新，浏览器关闭时可能来不及写盘，所以另存一份。
