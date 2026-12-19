@@ -21,6 +21,13 @@
 | `products.update` | `id`、`title`、`sku` | 保存标题和货号 |
 | `products.reorderImages` | `id`、`imageIds` | 必须包含该商品的全部图片 |
 | `products.setCovers` | `ids`、`position` | 批量首图，返回跳过的款式 |
+| `titles.settings`、`titles.save` | 读取无参数，保存见下文 | 返回标题服务公开设置，不返回密钥 |
+| `titles.models` | 无 | 使用已保存的地址和凭据查询模型，返回名称数组 |
+| `titles.plan` | `ids` | 返回待生成范围、跳过原因和本批设置 |
+| `titles.cover` | `planId`、`id` | 返回即将发送的 JPEG 数据网址，仅本地预览 |
+| `titles.start` | `planId`、`ids` | 用户确认后启动一次，返回任务进度 |
+| `titles.status`、`titles.cancel` | `jobId` | 查询或停止后续请求，返回任务进度和已有结果 |
+| `titles.apply` | `jobId`、`items: [{id, title}]` | 逐款写入审核通过的标题，返回 `saved` 编号数组和 `skipped: [{id, reason}]` |
 | `batch.start` | `kind`、`ids`、可选 `path` | 启动本地批量校验，返回初始进度 |
 | `batch.status` / `batch.cancel` | `jobId` | 查询或请求取消，返回当前进度 |
 | `products.validate` | `ids` | 返回预览数据和 `issues`，无采集箱 ID 的款式重读本地商品图和启用的轮播通用图 |
@@ -83,6 +90,14 @@
 - `publish.start` 续跑须传同一 `resumeBatchId`、`shopId`、`site`、`planToken` 及全部通过核对的原序 `ids`。摘要同时绑定批次、轮次和未开始款范围。普通计划、旧轮计划和跨批计划不能互换。复核变化需重新确认，接口不会重试提交。
 - `publish.queue` 在成功入队后增加 `batchId`，可据此打开对应批次。新批次调用省略 `resumeBatchId`，不传空值。发布队列运行时 `products.delete` 会被拒绝。
 
+### AI 英文标题
+
+- 设置包含 `baseUrl`、`protocol`（`responses` 或 `chat`）、`model`、`prompt`（1 至 4000 字符）、`maxLength`（1 至 250，默认 250）和 `batchLimit`（1 至 50，默认 10）。保存可另传 `apiKey` 或 `clearKey`。原有密钥时更换地址，须重新提供密钥或清除原密钥。返回值另含 `hasKey`、`ready` 和 `defaultPrompt`。配置齐全不代表模型一定支持图片。
+- 本地核对接收有序、不重复的正整数编号。返回 `planId`、`baseUrl`、`model`、`ready`、`maxLength`、`batchLimit` 和 `items: [{id, folderName, coverImageId, reason}]`。启动时只传 `reason` 为空的编号，数量和顺序必须完全一致。重新核对或保存设置会使旧计划失效。
+- 进度含 `jobId`、`state`、`total`、`done`、`error` 和 `items: [{id, title, error}]`。状态为 `running`、`cancelling`、`completed`、`cancelled` 或 `failed`。只保留当前任务，停止或失败后仍可审核已成功的款。
+- 远程服务使用 HTTPS，本机回环地址也允许 HTTP 和省略密钥。读取模型调用 `GET /models`，不传图。确认后按协议调用 `POST /responses` 或 `POST /chat/completions`。每次只发送一款的首图、提示词和生成参数，输出上限 1024 个令牌，请求带 `store: false`。数据留存和计费以服务商约定为准。
+- 请求超时参数为 45 秒，响应正文上限 1 MiB，禁用重定向、环境代理和自动重试。取消无法撤回已发出的请求。
+
 ## 2. 妙手开放平台
 
 签名见 `backend/lister/miaoshou.py`。
@@ -102,6 +117,6 @@
 
 新款通过网页先创建采集箱商品，保存箱号后再提交发布。已有采集箱商品仅在保存的站点列表恰好包含目标站点一项时，才通过开放接口提交。
 
-**验证边界**　0.7.0 未实发。历史演练脚本 `backend/tools/rehearse_publish.py` 会真实上传图片，创建和发布使用模拟回执，不属于离线测试。
+**验证边界**　0.8.0 未实发。历史演练脚本 `backend/tools/rehearse_publish.py` 会真实上传图片，创建和发布使用模拟回执，不属于离线测试。
 
 登录信息存在数据目录的 `miaoshou-session.bin`，用 DPAPI 加密。妙手的自动登录凭证每用一次就换新，浏览器关闭时可能来不及写盘，所以另存一份。
