@@ -16,6 +16,7 @@ from .errors import UserError
 from .images import thumbnail_data_url
 from .miaoshou import MiaoshouClient
 from .products import ProductService
+from .publish_batches import resume_id
 from .publish_queue import SUBMIT_INTERVAL_SECONDS
 from .publish_service import PublishService
 from .publish_template import PublishTemplateService
@@ -107,6 +108,8 @@ class Application:
         # 取得编辑锁前先快速拒绝，拿到锁后再查一次，防止排队期间启动校验。
         if self._batch.active():
             raise UserError("正在批量校验，请先等它完成或取消")
+        if method == "products.delete" and self._publish.queue_state()["running"]:
+            raise UserError("发布队列运行中，请等队列结束后再删除商品")
         if method == "connection.test" and self._publish.is_busy():
             raise UserError("发布或回查期间不能刷新店铺，请稍后再测试连接")
 
@@ -115,7 +118,7 @@ class Application:
         with self._edit_lock, self._publish.exclusive():
             job.checkpoint()
             if job.kind == "plan":
-                return self._publish.plan(ids, progress=job)
+                return self._publish.plan(ids, progress=job, resume_id=job.resume_id)
             issues = self._shared.preview_issues(progress=job)
             if job.kind == "export":
                 return self._products.export_preview(
@@ -163,9 +166,14 @@ class Application:
             "template.get": lambda p: template.get(),
             "template.save": template.save,
             "template.check": lambda p: self._check_template(template.require()),
-            "publish.plan": lambda p: publish.plan(p["ids"]),
+            "publish.batches": lambda p: publish.batches.summaries(),
+            "publish.batch": lambda p: publish.batches.detail(p.get("batchId")),
+            "publish.exportBatch": lambda p: publish.export_batch(
+                p.get("batchId"), p.get("path", "")
+            ),
+            "publish.plan": lambda p: publish.plan(p["ids"], resume_id=resume_id(p)),
             "publish.start": lambda p: publish.start(
-                p["ids"], p["shopId"], p["site"], p.get("planToken")
+                p["ids"], p["shopId"], p["site"], p.get("planToken"), resume_id(p)
             ),
             "publish.queue": lambda p: publish.queue_state(),
             "publish.stop": lambda p: publish.stop(),

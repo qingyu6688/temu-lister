@@ -9,14 +9,16 @@ from datetime import datetime
 from functools import partial
 from pathlib import Path
 
+from .batch_export import export_batch
 from .batch_work import CheckProgress, ordered_map
 from .browser import is_trusted_url
 from .confirmation import plan_snapshot
 from .connection import ConnectionService
-from .database import Database, add_event, now_text
+from .database import Database, now_text
 from .direct_publish import DirectPublisher, DirectRequest
 from .errors import RejectedError, UnknownOutcomeError, UnsentError, UserError
 from .products import ProductService, preview_item
+from .publish_batches import CHANGED, PublishBatches
 from .publish_queue import SUBMIT_INTERVAL_SECONDS, PublishQueue
 from .publish_sync import merge_records
 from .publish_tasks import Attempt, PublishTaskStore, Target
@@ -57,7 +59,8 @@ class PublishService:
         self._template = template
         self._direct = direct
         self._store = PublishTaskStore(db)
-        self._queue = PublishQueue(self._store, interval)
+        self.batches = PublishBatches(db)
+        self._queue = PublishQueue(self._store, interval, self.batches)
         self._operation = threading.Lock()
         self._store.recover_interrupted()
 
@@ -81,17 +84,29 @@ class PublishService:
         with self.exclusive():
             return self._connection.save(key, secret)
 
-    def plan(self, product_ids: list[int], progress: CheckProgress | None = None) -> dict:
+    def export_batch(self, key: int, path: str) -> dict:
+        return export_batch(self._db.data_dir, self.batches.detail(key), path)
+
+    def plan(
+        self,
+        product_ids: list[int],
+        progress: CheckProgress | None = None,
+        resume_id: int | None = None,
+    ) -> dict:
         """确认页的数据：发到哪里、每款走哪条路径、哪些不能发。不产生任何远程操作。"""
         template = self._template.require()
         shared = self._shared.get()
-        items, products = self._plan_items(product_ids, _to_target(template), shared, progress)
+        target = _to_target(template)
+        resume = self.batches.remaining(resume_id, target) if resume_id is not None else None
+        if resume and resume.ids != product_ids:
+            raise UserError(CHANGED)
+        items, products = self._plan_items(product_ids, target, shared, progress)
         ready = [p for p, item in zip(products, items, strict=True) if not item["blockers"]]
-        return {
-            "template": template,
-            "items": items,
-            "planToken": plan_snapshot(template, shared, ready, progress)[0],
-        }
+        token = plan_snapshot(template, shared, ready, progress)[0]
+        plan = {"template": template, "items": items, "planToken": token}
+        if resume:
+            plan.update(resumeBatchId=resume.batch_id, planToken=resume.bind(token))
+        return plan
 
     def _plan_items(
         self,
@@ -101,7 +116,7 @@ class PublishService:
         progress: CheckProgress | None = None,
     ) -> tuple[list[dict], list[dict]]:
         if not isinstance(product_ids, list) or any(
-            type(product_id) is not int or product_id <= 0 for product_id in product_ids
+            type(product_id) is not int or not 0 < product_id < 2**63 for product_id in product_ids
         ):
             raise UserError("发布商品编号无效，请重新选择")
         if len(set(product_ids)) != len(product_ids):
@@ -139,40 +154,59 @@ class PublishService:
         return items, products
 
     def start(
-        self, product_ids: list[int], shop_id: str, site: str, plan_token_value: str | None = None
+        self,
+        product_ids: list[int],
+        shop_id: str,
+        site: str,
+        plan_token_value: str | None = None,
+        resume_id: int | None = None,
     ) -> dict:
         """用户在确认页点了发布之后才会调用。"""
         with self.exclusive():
             if not isinstance(product_ids, list) or not product_ids:
                 raise UserError("没有可以发布的商品")
+            if resume_id is not None and (
+                not plan_token_value or any(type(pid) is not int for pid in product_ids)
+            ):
+                raise UserError("请先重新核对未开始款，再确认续跑")
             with self._queue.reviewing(len(product_ids)):
-                return self._start(product_ids, shop_id, site, plan_token_value)
+                return self._start(product_ids, shop_id, site, plan_token_value, resume_id)
 
     def _start(
-        self, product_ids: list[int], shop_id: str, site: str, plan_token_value: str | None = None
+        self,
+        product_ids: list[int],
+        shop_id: str,
+        site: str,
+        plan_token_value: str | None = None,
+        resume_id: int | None = None,
     ) -> dict:
         template = self._template.require()
         if (template["shopId"], template["site"]) != (shop_id, site):
             raise UserError("店铺或站点和当前发布模板不一致，请重新打开确认页")
         target = _to_target(template)
         shared = self._shared.get()
-        items, products = self._plan_items(product_ids, target, shared, self._queue)
+        resume = self.batches.remaining(resume_id, target) if resume_id is not None else None
+        # 续跑时由后端重取所有未开始款，重新判断哪些能提交，不能仅相信前端传回的子集。
+        scope = resume.ids if resume else product_ids
+        items, products = self._plan_items(scope, target, shared, self._queue)
         blocked = [item for item in items if item["blockers"]]
-        if blocked:
+        if resume:
+            products = [p for p, i in zip(products, items, strict=True) if not i["blockers"]]
+            if [p["id"] for p in products] != product_ids:
+                raise UserError(CHANGED)
+        elif blocked:
             first = blocked[0]
             raise UserError(
                 f"{first['folderName']} 现在不能发布：{first['blockers'][0]}。请重新打开确认页"
             )
         token, digests = plan_snapshot(template, shared, products, self._queue)
+        if resume:
+            token = resume.bind(token)
         if plan_token_value is not None and plan_token_value != token:
             raise UserError("发布内容已改变，请重新打开确认页")
         # 固定本次确认的内容，之后再改商品、模板或通用图，不影响已确认的这一批
         submit = partial(self._submit, template=template, shared=shared, digests=digests)
-        state = self._queue.start(products, target, submit)
-        with self._db.transaction() as conn:
-            where = f"{template['shopName']} {template['siteName']}"
-            add_event(conn, f"确认发布 {len(products)} 款到 {where}")
-        return state
+        return self._queue.start(products, target, submit, resume)
 
     def queue_state(self) -> dict:
         return self._queue.state()

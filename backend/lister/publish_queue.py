@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
 from .errors import UserError
+from .publish_batches import PublishBatches, Resume, Run
 from .publish_tasks import Attempt, PublishTaskStore, Target
 
 # 两款之间的间隔，避免触发妙手的频率限制
@@ -19,7 +20,8 @@ Submit = Callable[[dict, Target, Attempt], tuple[str, str, str]]
 
 
 class PublishQueue:
-    def __init__(self, store: PublishTaskStore, interval: float) -> None:
+    def __init__(self, store: PublishTaskStore, interval: float, batches: PublishBatches) -> None:
+        self._batches = batches
         self._store = store
         self._interval = interval
         self._lock = threading.Lock()
@@ -60,7 +62,9 @@ class PublishQueue:
         # 复核的款数不能计入实际提交数。
         self.checkpoint()
 
-    def start(self, products: list[dict], target: Target, submit: Submit) -> dict:
+    def start(
+        self, products: list[dict], target: Target, submit: Submit, resume: Resume | None = None
+    ) -> dict:
         with self._lock:
             if self._reviewing:
                 # 最后一次检查和启动线程共用停止锁，不能清掉复核期间收到的停止信号。
@@ -69,11 +73,22 @@ class PublishQueue:
                 raise UserError("还有发布任务在进行，请等它结束或先停止")
             else:
                 self._stop.clear()
-            self._state = {**_idle_state(), "running": True, "total": len(products)}
+            run = self._batches.start(products, target, resume)
+            self._state = {
+                **_idle_state(),
+                "running": True,
+                "total": len(products),
+                "batchId": run.batch_id,
+            }
             thread = threading.Thread(
-                target=self._work, args=(products, target, submit), name="publish", daemon=True
+                target=self._work, args=(products, target, submit, run), name="publish", daemon=True
             )
-            thread.start()
+            try:
+                thread.start()
+            except RuntimeError as exc:
+                note = "队列启动失败，未提交商品，请到发布批次重新核对"
+                self._batches.finish(run, note, False)
+                raise UserError(note) from exc
             self._thread = thread
             self._reviewing = False
             return dict(self._state)
@@ -99,7 +114,7 @@ class PublishQueue:
         if self._thread is not None:
             self._thread.join(timeout)
 
-    def _work(self, products: list[dict], target: Target, submit: Submit) -> None:
+    def _work(self, products: list[dict], target: Target, submit: Submit, run: Run) -> None:
         note = ""
         try:
             for index, product in enumerate(products):
@@ -109,7 +124,7 @@ class PublishQueue:
                     if self._stop.is_set():
                         break
                     self._state["current"] = product["folderName"]
-                outcome, message = self._submit_one(product, target, submit)
+                outcome, message = self._submit_one(product, target, submit, run, index)
                 with self._lock:
                     self._state["done"] += 1
                     self._state[outcome] += 1
@@ -122,20 +137,27 @@ class PublishQueue:
             note = "发布队列异常停止，请到任务记录核对"
         finally:
             with self._lock:
-                stopped = self._stop.is_set() and self._state["done"] < self._state["total"]
-                self._state.update(
-                    running=False,
-                    stopping=False,
-                    current="",
-                    note=note or ("已停止，剩余商品没有提交" if stopped else ""),
-                )
+                completed = self._state["done"] == self._state["total"]
+                if not completed and not note:
+                    note = "已停止，剩余商品没有提交"
+                try:
+                    self._batches.finish(run, note, completed and not note)
+                except Exception:
+                    logger.exception("发布批次收尾失败")
+                    note = "无法保存批次结束状态，请重启并核对任务记录"
+                self._state.update(running=False, stopping=False, current="", note=note)
 
-    def _submit_one(self, product: dict, target: Target, submit: Submit) -> tuple[str, str]:
+    def _submit_one(
+        self, product: dict, target: Target, submit: Submit, run: Run, index: int
+    ) -> tuple[str, str]:
         route = "collect_box" if product["collectBoxId"] else "direct"
         try:
-            attempt: Attempt = self._store.begin(product, target, route)
+            attempt: Attempt = self._store.begin(
+                product, target, route, run.id, run.item_ids[index]
+            )
         except UserError as exc:
             # 排队期间状态变了，例如刚同步到它已经发布
+            self._batches.skip(run, index, str(exc))
             return "skipped", str(exc)
         try:
             outcome, message, collect_box_id = submit(product, target, attempt)

@@ -209,6 +209,13 @@ def _apply(conn: sqlite3.Connection, task: sqlite3.Row, record: dict, now: str) 
             task["id"],
         ),
     )
+    # 只补当前尝试缺少的箱号。原有的提交回执与早先重试的记录保持不变。
+    if collect_box_id and task["attempt_id"]:
+        conn.execute(
+            "UPDATE publish_batch_items SET collect_box_id = ? "
+            "WHERE attempt_id = ? AND collect_box_id = ''",
+            (collect_box_id, task["attempt_id"]),
+        )
     set_product_status(conn, task["product_id"], status, collect_box_id)
 
 

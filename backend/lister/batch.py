@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from .errors import UserError
+from .publish_batches import resume_id
 
 logger = logging.getLogger(__name__)
 ACTIVE = ("running", "cancelling")
@@ -18,7 +19,8 @@ class CheckCancelled(Exception):
 
 
 class CheckJob:
-    def __init__(self, kind: str, total: int) -> None:
+    def __init__(self, kind: str, total: int, resume: int | None = None) -> None:
+        self.resume_id = resume
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self.id = uuid4().hex
@@ -103,6 +105,9 @@ class BatchChecks:
 
     def start(self, params: dict) -> dict:
         kind, ids, path = params.get("kind"), params.get("ids"), params.get("path", "")
+        resume = resume_id(params)
+        if resume is not None and kind != "plan":
+            raise UserError("只有发布前核对可以指定续跑批次")
         if kind not in KINDS:
             raise UserError("不支持的批量校验类型")
         if (
@@ -122,7 +127,7 @@ class BatchChecks:
                 raise UserError("程序正在退出")
             if self._job and self._job.active():
                 raise UserError("已有校验正在进行，请等它完成或取消")
-            job = CheckJob(kind, len(ids))
+            job = CheckJob(kind, len(ids), resume)
             initial = job.snapshot()
             thread = threading.Thread(
                 target=self._execute, args=(job, ids.copy(), path), name="batch-check"

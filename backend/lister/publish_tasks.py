@@ -109,7 +109,9 @@ class PublishTaskStore:
             product["collectBoxId"] = ""
         return product
 
-    def begin(self, product: dict, target: Target, route: str) -> Attempt:
+    def begin(
+        self, product: dict, target: Target, route: str, run_id: int, item_id: int
+    ) -> Attempt:
         """先落库再联网：程序中途退出，重启后也知道这款可能已经提交。"""
         now = now_text()
         with self._db.transaction() as conn:
@@ -162,6 +164,26 @@ class PublishTaskStore:
                 "VALUES (?, 'submitting', ?)",
                 (task_id, now),
             ).lastrowid
+            # 与尝试同一事务落库。任一步失败都不会发送请求，也不会留下半条尝试。
+            claimed = conn.execute(
+                "UPDATE publish_batch_items SET run_id = ?, attempt_id = ?, "
+                "title = ?, sku = ?, collect_box_id = ? "
+                "WHERE id = ? AND product_id = ? AND run_id IS NULL AND EXISTS ("
+                "SELECT 1 FROM publish_runs r JOIN publish_run_items m ON m.run_id = r.id "
+                "WHERE r.id = ? AND r.state = 'running' AND m.item_id = publish_batch_items.id)",
+                (
+                    run_id,
+                    attempt_id,
+                    product["title"],
+                    product["sku"],
+                    product["collectBoxId"],
+                    item_id,
+                    product["id"],
+                    run_id,
+                ),
+            )
+            if not claimed.rowcount:
+                raise UserError("该款已删除或批次状态已变化，未提交")
             set_product_status(conn, product["id"], "submitting")
         return Attempt(task_id, attempt_id)
 
@@ -180,6 +202,7 @@ class PublishTaskStore:
                     raise UnknownOutcomeError(
                         "提交状态已变化，未继续发布，请核对采集箱", collect_box_id
                     )
+                _save_receipt(conn, attempt, collect_box_id)
                 set_product_status(conn, row["product_id"], "submitting", collect_box_id)
         except sqlite3.Error as exc:
             # 让队列收尾时再尝试保存一次回执，不能继续点发布。
@@ -210,6 +233,7 @@ class PublishTaskStore:
             task = conn.execute(
                 "SELECT * FROM publish_tasks WHERE id = ?", (attempt.task_id,)
             ).fetchone()
+            _save_receipt(conn, attempt, task["collect_box_id"])
             set_product_status(conn, task["product_id"], status, task["collect_box_id"])
             text = {
                 "accepted": "妙手已受理发布",
@@ -241,6 +265,11 @@ class PublishTaskStore:
                 "UPDATE publish_attempts SET outcome = 'unknown', message = ?, finished_at = ? "
                 "WHERE outcome = 'submitting'",
                 (message, now),
+            )
+            conn.execute(
+                "UPDATE publish_runs SET state = 'interrupted', finished_at = ?, "
+                "note = '上次运行中断，请先核对在途款式' WHERE state = 'running'",
+                (now,),
             )
         return len(rows)
 
@@ -286,6 +315,14 @@ class PublishTaskStore:
             )
             set_product_status(conn, task["product_id"], "publish_failed")
             add_event(conn, message, task["product_id"], "warning")
+
+
+def _save_receipt(conn: sqlite3.Connection, attempt: Attempt, box: str) -> None:
+    if box:
+        conn.execute(
+            "UPDATE publish_batch_items SET collect_box_id = ? WHERE attempt_id = ?",
+            (box, attempt.attempt_id),
+        )
 
 
 def set_product_status(
