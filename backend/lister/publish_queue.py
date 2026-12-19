@@ -2,7 +2,8 @@
 
 import logging
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
 from .errors import UserError
 from .publish_tasks import Attempt, PublishTaskStore, Target
@@ -10,6 +11,7 @@ from .publish_tasks import Attempt, PublishTaskStore, Target
 # 两款之间的间隔，避免触发妙手的频率限制
 SUBMIT_INTERVAL_SECONDS = 1.0
 CLOSE_WAIT_SECONDS = 4
+STOPPED_BEFORE_START = "已停止发布前复核，本次没有提交商品"
 logger = logging.getLogger(__name__)
 
 # 返回（结果，说明，采集箱 ID）
@@ -22,19 +24,58 @@ class PublishQueue:
         self._interval = interval
         self._lock = threading.Lock()
         self._stop = threading.Event()
+        self._reviewing = False
         self._thread: threading.Thread | None = None
         self._state = _idle_state()
 
-    def start(self, products: list[dict], target: Target, submit: Submit) -> dict:
+    @contextmanager
+    def reviewing(self, total: int) -> Iterator[None]:
+        """从复核开始接受停止请求。只有本次复核成功交给提交线程后才保留运行状态。"""
         with self._lock:
             if self._state["running"]:
                 raise UserError("还有发布任务在进行，请等它结束或先停止")
+            previous = self._state
             self._stop.clear()
+            self._reviewing = True
+            self._state = {**_idle_state(), "running": True, "total": total}
+        try:
+            yield
+        finally:
+            with self._lock:
+                if self._reviewing:
+                    self._reviewing = False
+                    self._state = previous
+                    if self._stop.is_set():
+                        self._state = {
+                            **_idle_state(),
+                            "total": total,
+                            "note": STOPPED_BEFORE_START,
+                        }
+
+    def checkpoint(self) -> None:
+        if self._stop.is_set():
+            raise UserError(STOPPED_BEFORE_START)
+
+    def advance(self, has_issue: bool) -> None:
+        # 复核的款数不能计入实际提交数。
+        self.checkpoint()
+
+    def start(self, products: list[dict], target: Target, submit: Submit) -> dict:
+        with self._lock:
+            if self._reviewing:
+                # 最后一次检查和启动线程共用停止锁，不能清掉复核期间收到的停止信号。
+                self.checkpoint()
+            elif self._state["running"]:
+                raise UserError("还有发布任务在进行，请等它结束或先停止")
+            else:
+                self._stop.clear()
             self._state = {**_idle_state(), "running": True, "total": len(products)}
-            self._thread = threading.Thread(
+            thread = threading.Thread(
                 target=self._work, args=(products, target, submit), name="publish", daemon=True
             )
-            self._thread.start()
+            thread.start()
+            self._thread = thread
+            self._reviewing = False
             return dict(self._state)
 
     def state(self) -> dict:
@@ -42,15 +83,15 @@ class PublishQueue:
             return dict(self._state)
 
     def stop(self) -> dict:
-        """不再提交下一款；正在提交的这一款等它返回结果。"""
-        self._stop.set()
+        """复核中停止整批，已开始提交的这一款等它返回结果。"""
         with self._lock:
+            self._stop.set()
             if self._state["running"]:
                 self._state["stopping"] = True
             return dict(self._state)
 
     def close(self) -> None:
-        self._stop.set()
+        self.stop()
         if self._thread is not None:
             self._thread.join(timeout=CLOSE_WAIT_SECONDS)
 
@@ -64,9 +105,10 @@ class PublishQueue:
             for index, product in enumerate(products):
                 if index > 0 and self._stop.wait(self._interval):
                     break
-                if self._stop.is_set():
-                    break
-                self._update(current=product["folderName"])
+                with self._lock:
+                    if self._stop.is_set():
+                        break
+                    self._state["current"] = product["folderName"]
                 outcome, message = self._submit_one(product, target, submit)
                 with self._lock:
                     self._state["done"] += 1
@@ -102,10 +144,6 @@ class PublishQueue:
             outcome, message, collect_box_id = "unknown", "提交时出现意外错误", ""
         self._store.finish(attempt, outcome, message, collect_box_id)
         return outcome, message
-
-    def _update(self, **values: object) -> None:
-        with self._lock:
-            self._state.update(values)
 
 
 def _idle_state() -> dict:

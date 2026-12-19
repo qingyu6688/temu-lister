@@ -9,13 +9,14 @@ from datetime import datetime
 from functools import partial
 from pathlib import Path
 
+from .batch_work import CheckProgress, ordered_map
 from .browser import is_trusted_url
 from .confirmation import plan_snapshot
 from .connection import ConnectionService
 from .database import Database, add_event, now_text
 from .direct_publish import DirectPublisher, DirectRequest
 from .errors import RejectedError, UnknownOutcomeError, UnsentError, UserError
-from .products import ProductService
+from .products import ProductService, preview_item
 from .publish_queue import SUBMIT_INTERVAL_SECONDS, PublishQueue
 from .publish_sync import merge_records
 from .publish_tasks import Attempt, PublishTaskStore, Target
@@ -64,7 +65,7 @@ class PublishService:
         return self._operation.locked() or self._queue.state()["running"]
 
     @contextmanager
-    def _exclusive(self) -> Iterator[None]:
+    def exclusive(self) -> Iterator[None]:
         # 回查在网络请求返回后才写库。整个过程不能与新提交、解锁交错。
         if not self._operation.acquire(blocking=False):
             raise UserError("正在处理发布或回查，请稍后再试")
@@ -77,23 +78,27 @@ class PublishService:
 
     def save_credentials(self, key: str, secret: str) -> dict:
         """持锁至新凭据和模板草稿写入完成，避免回查读到两个账号的数据。"""
-        with self._exclusive():
+        with self.exclusive():
             return self._connection.save(key, secret)
 
-    def plan(self, product_ids: list[int]) -> dict:
+    def plan(self, product_ids: list[int], progress: CheckProgress | None = None) -> dict:
         """确认页的数据：发到哪里、每款走哪条路径、哪些不能发。不产生任何远程操作。"""
         template = self._template.require()
         shared = self._shared.get()
-        items, products = self._plan_items(product_ids, _to_target(template), shared)
+        items, products = self._plan_items(product_ids, _to_target(template), shared, progress)
         ready = [p for p, item in zip(products, items, strict=True) if not item["blockers"]]
         return {
             "template": template,
             "items": items,
-            "planToken": plan_snapshot(template, shared, ready)[0],
+            "planToken": plan_snapshot(template, shared, ready, progress)[0],
         }
 
     def _plan_items(
-        self, product_ids: list[int], target: Target, shared: dict
+        self,
+        product_ids: list[int],
+        target: Target,
+        shared: dict,
+        progress: CheckProgress | None = None,
     ) -> tuple[list[dict], list[dict]]:
         if not isinstance(product_ids, list) or any(
             type(product_id) is not int or product_id <= 0 for product_id in product_ids
@@ -103,42 +108,45 @@ class PublishService:
             raise UserError("同一商品不能在本次发布中重复选择")
         in_carousel = shared["enabled"] and shared["placement"] != "detail"
         carousel_extra = len(shared["images"]) if in_carousel else 0
-        shared_issues: list[str] | None = None
-        items = []
-        products = []
-        sources = self._store.source_index(target)
-        for item in self._products.validate(product_ids, for_publish=True):
-            product = self._store.with_target_box(self._products.get(item["id"]), target, sources)
+        sources = self._store.source_index(target, progress)
+
+        def prepare() -> Iterator[tuple[dict, list[str], str]]:
+            # 在同一线程按批读库和匹配原箱，解码线程不接触数据库。
+            shared_issues: list[str] | None = None
+            for source in self._products.iter_details(product_ids, progress):
+                product = self._store.with_target_box(source, target, sources)
+                if not product["collectBoxId"] and shared_issues is None:
+                    shared_issues = find_shared_image_issues(shared, progress)
+                yield product, shared_issues or [], self._store.lock_reason(product, target)
+
+        def check(row: tuple[dict, list[str], str]) -> tuple[dict, dict]:
+            product, common, locked = row
+            original = product["collectBoxId"]
+            blockers = [locked] if locked else []
+            if not original:
+                image_issues = find_direct_image_issues(product["images"], carousel_extra, progress)
+                blockers.extend([*product["issues"], *image_issues, *common])
+            item = preview_item(product)
+            item.update(route="collect_box" if original else "direct", blockers=blockers)
+            return item, product
+
+        items, products = [], []
+        for item, product in ordered_map(check, prepare(), progress):
+            items.append(item)
             products.append(product)
-            if product["collectBoxId"]:
-                # 发布的是妙手里已保存的内容，本地图片和标题不影响
-                blockers = []
-            else:
-                # 一批新款共用同一组图片，首次遇到新款时才读文件。
-                if shared_issues is None:
-                    shared_issues = find_shared_image_issues(shared)
-                image_issues = find_direct_image_issues(product["images"], carousel_extra)
-                blockers = [*item["issues"], *image_issues, *shared_issues]
-            locked = self._store.lock_reason(product, target)
-            if locked:
-                blockers.insert(0, locked)
-            route = "collect_box" if product["collectBoxId"] else "direct"
-            items.append(
-                {
-                    **item,
-                    "collectBoxId": product["collectBoxId"],
-                    "route": route,
-                    "blockers": blockers,
-                }
-            )
+            if progress:
+                progress.advance(bool(item["blockers"]))
         return items, products
 
     def start(
         self, product_ids: list[int], shop_id: str, site: str, plan_token_value: str | None = None
     ) -> dict:
         """用户在确认页点了发布之后才会调用。"""
-        with self._exclusive():
-            return self._start(product_ids, shop_id, site, plan_token_value)
+        with self.exclusive():
+            if not isinstance(product_ids, list) or not product_ids:
+                raise UserError("没有可以发布的商品")
+            with self._queue.reviewing(len(product_ids)):
+                return self._start(product_ids, shop_id, site, plan_token_value)
 
     def _start(
         self, product_ids: list[int], shop_id: str, site: str, plan_token_value: str | None = None
@@ -146,18 +154,16 @@ class PublishService:
         template = self._template.require()
         if (template["shopId"], template["site"]) != (shop_id, site):
             raise UserError("店铺或站点和当前发布模板不一致，请重新打开确认页")
-        if not product_ids:
-            raise UserError("没有可以发布的商品")
         target = _to_target(template)
         shared = self._shared.get()
-        items, products = self._plan_items(product_ids, target, shared)
+        items, products = self._plan_items(product_ids, target, shared, self._queue)
         blocked = [item for item in items if item["blockers"]]
         if blocked:
             first = blocked[0]
             raise UserError(
                 f"{first['folderName']} 现在不能发布：{first['blockers'][0]}。请重新打开确认页"
             )
-        token, digests = plan_snapshot(template, shared, products)
+        token, digests = plan_snapshot(template, shared, products, self._queue)
         if plan_token_value is not None and plan_token_value != token:
             raise UserError("发布内容已改变，请重新打开确认页")
         # 固定本次确认的内容，之后再改商品、模板或通用图，不影响已确认的这一批
@@ -182,7 +188,7 @@ class PublishService:
 
     def sync(self) -> dict:
         """只读取发布记录，不会提交或重试任何商品。"""
-        with self._exclusive():
+        with self.exclusive():
             since = self._store.begin_sync()
             checked_at = now_text()
             records, complete = self._connection.client().list_publish_records(since)
@@ -194,7 +200,7 @@ class PublishService:
 
     def release(self, task_id: int) -> None:
         """回查过仍没有记录时，由用户确认这次没提交成功，解除防重锁。"""
-        with self._exclusive():
+        with self.exclusive():
             self._store.mark_not_submitted(task_id)
 
     def edit_url(self, task_id: int) -> str:

@@ -5,6 +5,8 @@ from pathlib import Path
 
 from PIL import Image
 
+from .batch_work import CheckProgress
+
 TITLE_MAX_LENGTH = 250
 CAROUSEL_MAX_IMAGES = 10
 CAROUSEL_MIN_IMAGES = 3
@@ -51,21 +53,27 @@ def find_issues(title: str, sku: str, image_count: int, carousel_extra: int) -> 
     return issues
 
 
-def find_direct_image_issues(images: list[dict], carousel_extra: int) -> list[str]:
+def find_direct_image_issues(
+    images: list[dict], carousel_extra: int, progress: CheckProgress | None = None
+) -> list[str]:
     """妙手「创建产品」页面对轮播图的硬性要求，只影响新款直发。"""
-    issues = find_live_image_issues(images, "图片")
+    issues = find_live_image_issues(images, "图片", progress)
     total = len(images) + carousel_extra
     if total < CAROUSEL_MIN_IMAGES:
         issues.insert(0, f"轮播图只有 {total} 张，至少 {CAROUSEL_MIN_IMAGES} 张")
     return issues
 
 
-def find_live_image_issues(entries: list[dict], kind: str) -> list[str]:
+def find_live_image_issues(
+    entries: list[dict], kind: str, progress: CheckProgress | None = None
+) -> list[str]:
     """只在预览和发布时读取磁盘，避免列表加载时重复解码所有款式的图片。"""
     issues: list[str] = []
     missing: list[str] = []
     images = []
     for entry in entries:
+        if progress is not None:
+            progress.checkpoint()
         path = Path(entry["path"])
         try:
             size = path.stat().st_size

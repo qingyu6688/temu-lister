@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from .batch_work import CheckProgress
 from .errors import UnsentError
 from .validation import DIRECT_MAX_BYTES
 
@@ -28,12 +29,14 @@ def verified_picture(path: Path, expected: str) -> bytes:
 
 
 def plan_snapshot(
-    template: dict, shared: dict, products: list[dict]
+    template: dict, shared: dict, products: list[dict], progress: CheckProgress | None = None
 ) -> tuple[str, dict[Path, str]]:
     """仅计算可提交款。沿用采集箱时跳过本地素材，通用图只读取一次。"""
     digests: dict[Path, str] = {}
 
     def picture(image: dict) -> tuple:
+        if progress:
+            progress.checkpoint()
         path = Path(image["path"])
         if path not in digests:
             digests[path] = hashlib.sha256(_read_picture(path)).hexdigest()
@@ -42,6 +45,8 @@ def plan_snapshot(
     rows: list[tuple] = []
     include_shared = False
     for product in products:
+        if progress:
+            progress.checkpoint()
         box = product["collectBoxId"]
         if box:
             rows.append((product["id"], box))

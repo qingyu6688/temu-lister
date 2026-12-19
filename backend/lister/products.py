@@ -3,9 +3,16 @@
 import json
 import os
 import sqlite3
+from collections import defaultdict
+from collections.abc import Callable, Iterator
+from contextlib import closing
 from datetime import date, datetime
+from itertools import batched
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from textwrap import indent
 
+from .batch_work import CheckProgress, ordered_map
 from .database import Database, add_event, now_text
 from .errors import UserError
 from .importer import StyleFolder, scan
@@ -21,19 +28,22 @@ from .validation import (
 )
 
 SKU_MAX_LENGTH = 64
+DETAIL_BATCH_SIZE = 48
 
-_SELECT = """
+# 未启用或仅放详情图时，轮播通用图数量为 0。
+_CAROUSEL_COUNT = """
+SELECT COUNT(*) FROM shared_images
+ WHERE EXISTS (SELECT 1 FROM settings WHERE key = 'shared_images.enabled' AND value = '1')
+   AND NOT EXISTS (SELECT 1 FROM settings
+                    WHERE key = 'shared_images.placement' AND value = 'detail')
+"""
+
+_SELECT = f"""
 SELECT p.*,
        (SELECT COUNT(*) FROM product_images i WHERE i.product_id = p.id) AS image_count,
        (SELECT i.id FROM product_images i WHERE i.product_id = p.id
         ORDER BY i.position LIMIT 1) AS cover_image_id,
-       -- 会追加到轮播图里的通用图数量；没启用或仅放详情图时为 0
-       (SELECT COUNT(*) FROM shared_images
-        WHERE EXISTS (SELECT 1 FROM settings
-                      WHERE key = 'shared_images.enabled' AND value = '1')
-          AND NOT EXISTS (SELECT 1 FROM settings
-                          WHERE key = 'shared_images.placement' AND value = 'detail')
-       ) AS carousel_extra
+       ({_CAROUSEL_COUNT}) AS carousel_extra
 FROM products p
 """
 
@@ -47,6 +57,15 @@ _PREVIEW_KEYS = (
     "imageCount",
     "coverImageId",
 )
+
+
+def preview_item(product: dict, issues: list[str] | None = None) -> dict:
+    """将已读出的商品详情转为预览行，发布核对可复用同一份详情。"""
+    return {
+        **{key: product[key] for key in _PREVIEW_KEYS},
+        "imagePaths": [image["path"] for image in product["images"]],
+        "issues": list(product["issues"] if issues is None else issues),
+    }
 
 
 class ProductService:
@@ -115,18 +134,39 @@ class ProductService:
         }
 
     def get(self, product_id: int) -> dict:
-        rows = self._db.query(f"{_SELECT} WHERE p.id = ?", (product_id,))
-        if not rows:
-            raise UserError("商品不存在，可能已被删除")
-        images = self._db.query(
-            "SELECT * FROM product_images WHERE product_id = ? ORDER BY position", (product_id,)
-        )
-        return {
-            **_to_summary(rows[0]),
-            "folderPath": rows[0]["folder_path"],
-            "titleSource": rows[0]["title_source"],
-            "images": [to_image(row) for row in images],
-        }
+        return next(self.iter_details([product_id]))
+
+    def iter_details(
+        self, product_ids: list[int], progress: CheckProgress | None = None
+    ) -> Iterator[dict]:
+        """每批各读一次商品和图片。按请求编号取回结果，保留顺序和重复项。"""
+        for ids in batched(product_ids, DETAIL_BATCH_SIZE):
+            if progress is not None:
+                progress.checkpoint()
+            marks = ",".join("?" * len(ids))
+            rows = self._db.query(f"{_SELECT} WHERE p.id IN ({marks})", ids)
+            products = {row["id"]: row for row in rows}
+            images: dict[int, list[sqlite3.Row]] = defaultdict(list)
+            if progress is not None:
+                progress.checkpoint()
+            for image in self._db.query(
+                f"SELECT * FROM product_images WHERE product_id IN ({marks}) "
+                "ORDER BY product_id, position",
+                ids,
+            ):
+                images[image["product_id"]].append(image)
+            for product_id in ids:
+                if progress is not None:
+                    progress.checkpoint()
+                row = products.get(product_id)
+                if row is None:
+                    raise UserError("商品不存在，可能已被删除")
+                yield {
+                    **_to_summary(row),
+                    "folderPath": row["folder_path"],
+                    "titleSource": row["title_source"],
+                    "images": [to_image(image) for image in images[product_id]],
+                }
 
     def update(self, product_id: int, title: str, sku: str) -> dict:
         title, sku = normalize(title), sku.strip()
@@ -192,39 +232,73 @@ class ProductService:
         shared_issues: list[str] | None = None,
         *,
         for_publish: bool = False,
+        progress: CheckProgress | None = None,
     ) -> list[dict]:
         """发布时需先按店铺确定是否复用采集箱，只有直发款才重读本地图片。"""
-        report = []
-        for product_id in product_ids:
-            product = self.get(product_id)
+        return list(self._preview_rows(product_ids, shared_issues, for_publish, progress))
+
+    def _preview_rows(
+        self,
+        product_ids: list[int],
+        shared_issues: list[str] | None,
+        for_publish: bool,
+        progress: CheckProgress | None,
+    ) -> Iterator[dict]:
+        def check(product: dict) -> dict:
             issues = list(product["issues"])
             if not for_publish and not product["collectBoxId"]:
-                issues.extend(find_live_image_issues(product["images"], "图片"))
+                issues.extend(find_live_image_issues(product["images"], "图片", progress))
                 issues.extend(shared_issues or [])
-            report.append(
-                {
-                    **{key: product[key] for key in _PREVIEW_KEYS},
-                    "imagePaths": [image["path"] for image in product["images"]],
-                    "issues": issues,
-                }
-            )
-        return report
+            return preview_item(product, issues)
+
+        products = self.iter_details(product_ids, progress)
+        rows = map(check, products) if for_publish else ordered_map(check, products, progress)
+        for item in rows:
+            if progress is not None:
+                progress.advance(bool(item["issues"]))
+            yield item
 
     def export_preview(
-        self, product_ids: list[int], path: str = "", shared_issues: list[str] | None = None
+        self,
+        product_ids: list[int],
+        path: str = "",
+        shared_issues: list[str] | None = None,
+        progress: CheckProgress | None = None,
+        before_write: Callable[[], None] | None = None,
     ) -> dict:
-        """导出预览数据；不给路径时放到数据目录的 exports。"""
+        """逐款写入同目录的临时文件，全部通过取消检查后才替换目标。"""
         target = Path(path) if path else self._default_export_path()
-        content = {
-            "exportedAt": now_text(),
-            "sharedImagesInCarousel": self._db.query(f"{_SELECT} LIMIT 1")[0]["carousel_extra"],
-            "products": self.validate(product_ids, shared_issues),
-        }
+        if progress is not None:
+            progress.checkpoint()
+        extra = self._db.query(_CAROUSEL_COUNT)[0][0]
+        rows = self._preview_rows(product_ids, shared_issues, False, progress)
+        temporary: Path | None = None
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(json.dumps(content, ensure_ascii=False, indent=2), encoding="utf-8")
+            with (
+                closing(rows),
+                NamedTemporaryFile(
+                    mode="w", encoding="utf-8", dir=target.parent, delete=False
+                ) as stream,
+            ):
+                temporary = Path(stream.name)
+                stream.write(f'{{\n  "exportedAt": "{now_text()}",\n')
+                stream.write(f'  "sharedImagesInCarousel": {extra},\n  "products": [')
+                for index, item in enumerate(rows):
+                    stream.write(",\n" if index else "\n")
+                    stream.write(indent(json.dumps(item, ensure_ascii=False, indent=2), "    "))
+                stream.write("\n  ]\n}")
+            if progress is not None:
+                progress.checkpoint()
+            if before_write is not None:
+                before_write()
+            os.replace(temporary, target)
+            temporary = None
         except OSError as exc:
             raise UserError("预览文件写入失败，请换一个保存位置") from exc
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
         return {"path": str(target)}
 
     def _default_export_path(self) -> Path:

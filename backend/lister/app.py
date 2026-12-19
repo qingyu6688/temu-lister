@@ -7,6 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from . import VERSION
+from .batch import BatchChecks, CheckJob
 from .browser import BrowserService
 from .connection import ClientFactory, ConnectionService
 from .database import Database
@@ -23,6 +24,8 @@ from .shared_images import SharedImageService
 EVENT_LIMIT = 300
 EDIT_METHODS = {
     "connection.save",
+    "connection.test",
+    "batch.start",
     "template.save",
     "publish.start",
     "publish.plan",
@@ -65,6 +68,7 @@ class Application:
             direct or page_publisher,
             submit_interval,
         )
+        self._batch = BatchChecks(self._run_check)
         self._methods = self._register()
 
     def handle(self, request: dict) -> dict:
@@ -80,7 +84,9 @@ class Application:
                 raise UserError("请求参数格式有误")
             # 确认时读取的款式、模板和图片必须来自同一次编辑状态。
             if method in EDIT_METHODS:
+                self._check_edit(method)
                 with self._edit_lock:
+                    self._check_edit(method)
                     result = handler(params)
             else:
                 result = handler(params)
@@ -92,9 +98,30 @@ class Application:
             return {"id": request_id, "ok": False, "error": "操作失败，详情见数据目录里的日志"}
 
     def close(self) -> None:
+        self._batch.close()
         self._publish.close()
         self._browser.close()
         self._db.close()
+
+    def _check_edit(self, method: str) -> None:
+        # 取得编辑锁前先快速拒绝，拿到锁后再查一次，防止排队期间启动校验。
+        if self._batch.active():
+            raise UserError("正在批量校验，请先等它完成或取消")
+        if method == "connection.test" and self._publish.is_busy():
+            raise UserError("发布或回查期间不能刷新店铺，请稍后再测试连接")
+
+    def _run_check(self, job: CheckJob, ids: list[int], path: str) -> list | dict:
+        # 校验期间不更换模板、店铺或商品。轮询和取消不获取编辑锁。
+        with self._edit_lock, self._publish.exclusive():
+            job.checkpoint()
+            if job.kind == "plan":
+                return self._publish.plan(ids, progress=job)
+            issues = self._shared.preview_issues(progress=job)
+            if job.kind == "export":
+                return self._products.export_preview(
+                    ids, path, issues, progress=job, before_write=job.before_write
+                )
+            return self._products.validate(ids, issues, progress=job)
 
     def _register(self) -> dict[str, Callable[[dict], object]]:
         products, shared, connection = self._products, self._shared, self._connection
@@ -103,6 +130,9 @@ class Application:
             "app.info": lambda p: {"version": VERSION, "dataDir": str(self._db.data_dir)},
             "app.openDataDir": lambda p: os.startfile(self._db.data_dir),
             "events.list": lambda p: self._events(),
+            "batch.start": self._batch.start,
+            "batch.status": lambda p: self._batch.status(p.get("jobId")),
+            "batch.cancel": lambda p: self._batch.status(p.get("jobId"), cancel=True),
             "products.import": lambda p: products.import_folder(p["path"], p.get("titleCsv", "")),
             "products.list": lambda p: products.search(p.get("query", ""), p.get("status", "")),
             "products.counts": lambda p: products.counts(),

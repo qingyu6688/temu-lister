@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from .batch_work import CheckProgress
 from .database import Database, add_event, now_text
 from .errors import UserError
 from .importer import read_images
@@ -15,13 +16,13 @@ PLACEMENT_KEY = "shared_images.placement"
 PLACEMENTS = ("both", "carousel", "detail")
 
 
-def find_shared_image_issues(shared: dict) -> list[str]:
+def find_shared_image_issues(shared: dict, progress: CheckProgress | None = None) -> list[str]:
     """用户可能已替换原文件，直发前按磁盘上的实际内容校验。"""
     if not shared["enabled"]:
         return []
     if shared["placement"] == "detail":
         return ["新款直发不支持「仅详情图」的通用图，请在发布模板里改位置"]
-    return find_live_image_issues(shared["images"], "通用图")
+    return find_live_image_issues(shared["images"], "通用图", progress)
 
 
 class SharedImageService:
@@ -37,10 +38,10 @@ class SharedImageService:
             "images": [to_image(row) for row in rows],
         }
 
-    def preview_issues(self) -> list[str]:
+    def preview_issues(self, progress: CheckProgress | None = None) -> list[str]:
         """本地预览只校验加入轮播的通用图，发布方式的限制留到确认页判断。"""
         shared = self.get()
-        return [] if shared["placement"] == "detail" else find_shared_image_issues(shared)
+        return [] if shared["placement"] == "detail" else find_shared_image_issues(shared, progress)
 
     def load_folder(self, path: str) -> dict:
         """用文件夹里的图片替换当前通用图，并自动启用。"""

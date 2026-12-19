@@ -4,6 +4,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
+from .batch_work import CheckProgress
 from .database import Database, add_event, now_text
 from .errors import UnknownOutcomeError, UserError
 from .paths import folder_key
@@ -64,9 +65,11 @@ class PublishTaskStore:
             (LOCKED_REASONS[r["status"]] for r in rows if r["status"] in LOCKED_REASONS), ""
         )
 
-    def source_index(self, target: Target) -> SourceIndex:
+    def source_index(self, target: Target, progress: CheckProgress | None = None) -> SourceIndex:
         index = SourceIndex()
         for row in self._db.query("SELECT id, folder_path FROM products"):
+            if progress:
+                progress.checkpoint()
             key = folder_key(row["folder_path"])
             index.products.setdefault(key, set()).add(row["id"])
         history = self._db.query(
@@ -75,6 +78,8 @@ class PublishTaskStore:
             (target.shop_id, target.site),
         )
         for row in history:
+            if progress:
+                progress.checkpoint()
             key = folder_key(row["folder_path"])
             index.history.setdefault(key, []).append(row["id"])
         return index
