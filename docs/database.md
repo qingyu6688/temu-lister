@@ -5,6 +5,7 @@
 | 表 | 用途 | 关键约束 |
 |---|---|---|
 | `products` | 商品款式 | `folder_path`、`sku` 唯一，均不区分大小写 |
+| `material_versions` | 来源目录的本机素材版本摘要 | `(folder_key, version)` 唯一，原商品删除后 `product_id` 置空 |
 | `product_images` | 商品图片和顺序 | 随商品级联删除，`(product_id, path)` 唯一 |
 | `import_batches` | 每次导入的总目录和新增、更新数量 | `products.import_batch_id` 指向最近一次 |
 | `shared_images` | 通用图及顺序，启用状态和追加位置存在 `settings` | `path` 唯一 |
@@ -41,6 +42,12 @@
 每次联网提交前，先写任务和一条 `submitting` 尝试。新款收到创建回执后单独提交事务，写入目标任务的 `collect_box_id`，仅当商品的采集箱 ID 为空时补上。此时仍在提交，按店铺和站点查看任务才能判断实际结果。
 
 尝试结果 `accepted` 表示已受理，`rejected` 和 `unsent` 分别表示被拒绝和未发出，`unknown` 表示待核对。重启时将中断的尝试置为 `unknown`，对应任务置为 `publish_unknown`。已保存的采集箱 ID 保留，迟到回执不能覆盖已恢复的尝试。
+
+## 0.9.0 素材版本
+
+迁移 `0006_material_reviews.sql` 新增商品图字段 `content_digest`。保存商品图的 SHA-256，旧库为空字符串，升级时不扫描商品目录、不补造历史。商品表新增 `material_pending`（默认 0）和 `material_csv_title`（默认空），分别保存重导待核对标记和当次 CSV 补缺标题。采纳时清除这两个字段。
+
+`material_versions` 保存编号、规范化目录键、关联商品、同目录递增版本号、变更摘要和时间。通过 `product_id` 索引按商品获取最新记录编号，用于提交前复核。重导未变不重复记版本，采纳和记录同事务。删除本地商品不清除同目录的版本摘要。表中没有原图副本，不能作为素材备份。发布任务、回执和批次继续沿用原表。
 
 ## 0.8.0 英文标题
 

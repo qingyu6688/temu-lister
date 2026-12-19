@@ -14,13 +14,16 @@
 |---|---|---|
 | `app.info` / `app.openDataDir` | — | 版本和数据目录 / 打开数据目录 |
 | `events.list` | — | 最近 300 条操作记录 |
-| `products.import` | `path`、`titleCsv` | 按规范化后的目录匹配商品，CSV 可为空。返回 `created`、`updated` 和 `warnings` |
-| `products.list` | `query`、`status` | 搜索标题、文件夹、货号、状态文字 |
-| `products.counts` | — | 总款数、图片数、各状态数量和 `templateReady` |
+| `products.import` | `path`、`titleCsv` | 按规范化后的目录匹配商品，CSV 可为空。返回 `created`、`updated` 和 `warnings`。有待核对款时另返回 `pending` 款数，不计入已更新 |
+| `products.list` | `query`、`status` | 搜索标题、文件夹、货号、状态文字。可用 `status=material_pending` 单独筛选待核对款 |
+| `products.counts` | — | 总款数、图片数、各状态数量、`reviewPending` 待核对款数和 `templateReady` |
 | `products.get` | `id` | 商品详情和图片 |
 | `products.update` | `id`、`title`、`sku` | 保存标题和货号 |
 | `products.reorderImages` | `id`、`imageIds` | 必须包含该商品的全部图片 |
 | `products.setCovers` | `ids`、`position` | 批量首图，返回跳过的款式 |
+| `materials.inspect` | `id` | 读取当前商品、源目录与版本记录，返回本次比对结果 |
+| `materials.thumbnail` | `id`、`token`、`name` | 复核后返回当前图片的 WebP 数据网址 |
+| `materials.accept` | `id`、`token` | 采纳本地素材，返回 `{version}` |
 | `titles.settings`、`titles.save` | 读取无参数，保存见下文 | 返回标题服务公开设置，不返回密钥 |
 | `titles.models` | 无 | 使用已保存的地址和凭据查询模型，返回名称数组 |
 | `titles.plan` | `ids` | 返回待生成范围、跳过原因和本批设置 |
@@ -90,6 +93,14 @@
 - `publish.start` 续跑须传同一 `resumeBatchId`、`shopId`、`site`、`planToken` 及全部通过核对的原序 `ids`。摘要同时绑定批次、轮次和未开始款范围。普通计划、旧轮计划和跨批计划不能互换。复核变化需重新确认，接口不会重试提交。
 - `publish.queue` 在成功入队后增加 `batchId`，可据此打开对应批次。新批次调用省略 `resumeBatchId`，不传空值。发布队列运行时 `products.delete` 会被拒绝。
 
+### 商品素材核对
+
+商品摘要的 `reviewPending` 为布尔值，和商品处理状态分别保存。详情的 `materialRevision` 是最新素材记录编号，旧商品可以为空。旧图片没有历史摘要时 `digest` 为空字符串。
+
+- `materials.inspect` 只接受本机商品正整数编号。返回 `id`、`folderName`、`sku`、`title`、`nextTitle`、`fileTitle`、`manualTitle`、`protected`、`legacy`、`changed`、`canAccept`、`issues`、`images`、`history`、`token`。其中 `protected` 表示关联创建或发布记录，`legacy` 表示缺少图片内容摘要，`changed` 包括待建立摘要或待清除的重导标记。存在读取异常时不可采纳。
+- 每张图包含 `name`、`kind`、`before` 和 `after`。变化类型为 `added`、`removed`、`replaced`、`unchanged`、`unknown`。尺寸信息含 `width`、`height` 和 `sizeBytes`，缺少的一侧为空。版本记录按倒序返回最近 20 条 `{version, createdAt, summary}`。
+- 预览和采纳均须传回同款的确认摘要，不能自选路径或传入替换标题。预览只接受本次目录中的文件名，文件超过 32 MiB 时提示在本机查看。商品或文件已变更时必须重新核对。无变化时不新增版本。批量操作顺序调用单款核对，停止后不再启动下一款。
+
 ### AI 英文标题
 
 - 设置包含 `baseUrl`、`protocol`（`responses` 或 `chat`）、`model`、`prompt`（1 至 4000 字符）、`maxLength`（1 至 250，默认 250）和 `batchLimit`（1 至 50，默认 10）。保存可另传 `apiKey` 或 `clearKey`。原有密钥时更换地址，须重新提供密钥或清除原密钥。返回值另含 `hasKey`、`ready` 和 `defaultPrompt`。配置齐全不代表模型一定支持图片。
@@ -117,6 +128,6 @@
 
 新款通过网页先创建采集箱商品，保存箱号后再提交发布。已有采集箱商品仅在保存的站点列表恰好包含目标站点一项时，才通过开放接口提交。
 
-**验证边界**　0.8.0 未实发。历史演练脚本 `backend/tools/rehearse_publish.py` 会真实上传图片，创建和发布使用模拟回执，不属于离线测试。
+**验证边界**　0.9.0 未实发。历史演练脚本 `backend/tools/rehearse_publish.py` 会真实上传图片，创建和发布使用模拟回执，不属于离线测试。
 
 登录信息存在数据目录的 `miaoshou-session.bin`，用 DPAPI 加密。妙手的自动登录凭证每用一次就换新，浏览器关闭时可能来不及写盘，所以另存一份。
