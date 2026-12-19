@@ -1,0 +1,139 @@
+"""把各个服务注册成可调用的方法，界面只能调用这里列出的。"""
+
+import logging
+import os
+from collections.abc import Callable
+from pathlib import Path
+
+from . import VERSION
+from .browser import BrowserService
+from .connection import ClientFactory, ConnectionService
+from .database import Database
+from .direct_publish import DirectPublisher, MiaoshouPagePublisher
+from .errors import UserError
+from .images import thumbnail_data_url
+from .miaoshou import MiaoshouClient
+from .products import ProductService
+from .publish_queue import SUBMIT_INTERVAL_SECONDS
+from .publish_service import PublishService
+from .publish_template import PublishTemplateService
+from .shared_images import SharedImageService
+
+EVENT_LIMIT = 300
+logger = logging.getLogger(__name__)
+
+
+class Application:
+    def __init__(
+        self,
+        data_dir: Path,
+        make_client: ClientFactory = MiaoshouClient,
+        direct: DirectPublisher | None = None,
+        submit_interval: float = SUBMIT_INTERVAL_SECONDS,
+    ) -> None:
+        self._db = Database(data_dir)
+        self._products = ProductService(self._db)
+        self._shared = SharedImageService(self._db, self._products)
+        self._connection = ConnectionService(self._db, make_client)
+        self._browser = BrowserService(data_dir / "browser")
+        self._template = PublishTemplateService(self._db, self._connection)
+        page_publisher = MiaoshouPagePublisher(self._browser)
+        self._check_template = page_publisher.check_template
+        self._publish = PublishService(
+            self._db,
+            self._products,
+            self._shared,
+            self._connection,
+            self._template,
+            direct or page_publisher,
+            submit_interval,
+        )
+        self._methods = self._register()
+
+    def handle(self, request: dict) -> dict:
+        """处理一条请求，任何异常都转成失败响应，不让后端退出。"""
+        request_id = request.get("id")
+        method = request.get("method")
+        handler = self._methods.get(method) if isinstance(method, str) else None
+        if handler is None:
+            return {"id": request_id, "ok": False, "error": "不支持的操作"}
+        try:
+            result = handler(request.get("params") or {})
+            return {"id": request_id, "ok": True, "result": result}
+        except UserError as exc:
+            return {"id": request_id, "ok": False, "error": str(exc)}
+        except Exception:
+            logger.exception("处理 %s 失败", method)
+            return {"id": request_id, "ok": False, "error": "操作失败，详情见数据目录里的日志"}
+
+    def close(self) -> None:
+        self._publish.close()
+        self._browser.close()
+        self._db.close()
+
+    def _register(self) -> dict[str, Callable[[dict], object]]:
+        products, shared, connection = self._products, self._shared, self._connection
+        publish, template, browser = self._publish, self._template, self._browser
+        return {
+            "app.info": lambda p: {"version": VERSION, "dataDir": str(self._db.data_dir)},
+            "app.openDataDir": lambda p: os.startfile(self._db.data_dir),
+            "events.list": lambda p: self._events(),
+            "products.import": lambda p: products.import_folder(p["path"], p.get("titleCsv", "")),
+            "products.list": lambda p: products.search(p.get("query", ""), p.get("status", "")),
+            "products.counts": lambda p: products.counts(),
+            "products.get": lambda p: products.get(p["id"]),
+            "products.update": lambda p: products.update(p["id"], p["title"], p["sku"]),
+            "products.reorderImages": lambda p: products.reorder_images(p["id"], p["imageIds"]),
+            "products.setCovers": lambda p: products.set_covers(p["ids"], p["position"]),
+            "products.exportPreview": lambda p: products.export_preview(
+                p["ids"], p.get("path", ""), shared.preview_issues()
+            ),
+            "products.delete": lambda p: products.delete(p["ids"]),
+            "products.validate": lambda p: products.validate(p["ids"], shared.preview_issues()),
+            "products.openFolder": lambda p: products.open_folder(p["id"]),
+            "images.thumb": lambda p: self._thumb(p["kind"], p["id"], p.get("size", "small")),
+            "sharedImages.get": lambda p: shared.get(),
+            "sharedImages.loadFolder": lambda p: shared.load_folder(p["path"]),
+            "sharedImages.configure": lambda p: shared.configure(p["enabled"], p["placement"]),
+            "sharedImages.reorder": lambda p: shared.reorder(p["imageIds"]),
+            "sharedImages.remove": lambda p: shared.remove(p["ids"]),
+            "connection.get": lambda p: connection.get(),
+            "connection.save": lambda p: connection.save(p["appKey"], p.get("appSecret", "")),
+            "connection.test": lambda p: connection.test(),
+            "connection.options": lambda p: connection.options(),
+            "browser.open": lambda p: browser.open(),
+            "browser.status": lambda p: browser.status(),
+            "template.get": lambda p: template.get(),
+            "template.save": template.save,
+            "template.check": lambda p: self._check_template(template.require()),
+            "publish.plan": lambda p: publish.plan(p["ids"]),
+            "publish.start": lambda p: publish.start(p["ids"], p["shopId"], p["site"]),
+            "publish.queue": lambda p: publish.queue_state(),
+            "publish.stop": lambda p: publish.stop(),
+            "publish.sync": lambda p: publish.sync(),
+            "publish.tasks": lambda p: publish.tasks(),
+            "publish.release": lambda p: publish.release(p["id"]),
+            "publish.openEditor": lambda p: browser.open(publish.edit_url(p["id"])),
+            "publish.export": lambda p: publish.export_csv(p.get("path", "")),
+        }
+
+    def _events(self) -> list[dict]:
+        rows = self._db.query(
+            "SELECT e.*, p.folder_name FROM events e LEFT JOIN products p ON p.id = e.product_id "
+            "ORDER BY e.id DESC LIMIT ?",
+            (EVENT_LIMIT,),
+        )
+        return [
+            {
+                "id": row["id"],
+                "level": row["level"],
+                "message": row["message"],
+                "folderName": row["folder_name"],
+                "createdAt": row["created_at"],
+            }
+            for row in rows
+        ]
+
+    def _thumb(self, kind: str, image_id: int, size: str) -> str:
+        owner = self._shared if kind == "shared" else self._products
+        return thumbnail_data_url(owner.image_path(image_id), self._db.data_dir / "thumbs", size)

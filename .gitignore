@@ -1,0 +1,36 @@
+node_modules/
+dist/
+target/
+*.tsbuildinfo
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+backend/build/
+src-tauri/backend/
+src-tauri/gen/
+
+# 商品库、浏览器登录资料和本地调试记录
+.dev-data/
+*.sqlite3*
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+miaoshou-session.bin
+/browser/
+/backend/browser/
+/data/
+/backend/data/
+*.log
+*.log.*
+*.har
+
+# 本地配置和签名材料，示例配置可以提交
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.pfx
+*.p12

@@ -1,0 +1,364 @@
+"""商品的导入、查询和编辑。"""
+
+import json
+import os
+import sqlite3
+from datetime import date, datetime
+from pathlib import Path
+
+from .database import Database, add_event, now_text
+from .errors import UserError
+from .importer import StyleFolder, scan
+from .settings import read_setting
+from .titles import normalize, read_title_csv
+from .validation import PREPARING_STATUSES, STATUS_LABELS, find_issues, preparing_status
+
+SKU_MAX_LENGTH = 64
+
+_SELECT = """
+SELECT p.*,
+       (SELECT COUNT(*) FROM product_images i WHERE i.product_id = p.id) AS image_count,
+       (SELECT i.id FROM product_images i WHERE i.product_id = p.id
+        ORDER BY i.position LIMIT 1) AS cover_image_id,
+       -- 会追加到轮播图里的通用图数量；没启用或仅放详情图时为 0
+       (SELECT COUNT(*) FROM shared_images
+        WHERE EXISTS (SELECT 1 FROM settings
+                      WHERE key = 'shared_images.enabled' AND value = '1')
+          AND NOT EXISTS (SELECT 1 FROM settings
+                          WHERE key = 'shared_images.placement' AND value = 'detail')
+       ) AS carousel_extra
+FROM products p
+"""
+
+_PREVIEW_KEYS = (
+    "id",
+    "title",
+    "folderName",
+    "sku",
+    "status",
+    "collectBoxId",
+    "imageCount",
+    "coverImageId",
+)
+
+
+class ProductService:
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    def import_folder(self, path: str, title_csv: str = "") -> dict:
+        csv_path = title_csv.strip().strip('"')
+        csv_titles = read_title_csv(Path(csv_path)) if csv_path else {}
+        root = Path(path.strip().strip('"'))
+        result = scan(root, csv_titles)
+        created = updated = 0
+        with self._db.transaction() as conn:
+            batch_id = conn.execute(
+                "INSERT INTO import_batches (source_root, created_count, updated_count, "
+                "created_at) VALUES (?, 0, 0, ?)",
+                (str(root), now_text()),
+            ).lastrowid
+            for folder in result.folders:
+                if _save_folder(conn, folder, batch_id):
+                    created += 1
+                else:
+                    updated += 1
+            conn.execute(
+                "UPDATE import_batches SET created_count = ?, updated_count = ? WHERE id = ?",
+                (created, updated, batch_id),
+            )
+            add_event(conn, f"导入 {path}：新增 {created} 款，更新 {updated} 款")
+            for warning in result.warnings:
+                add_event(conn, warning, level="warning")
+        return {"created": created, "updated": updated, "warnings": result.warnings}
+
+    def search(self, query: str = "", status: str = "") -> list[dict]:
+        if status and status not in STATUS_LABELS:
+            raise UserError("未知的商品状态")
+        clauses, params = [], []
+        if query.strip():
+            # 用 instr 而不是 LIKE，标题里的 % 和 _ 不会被当成通配符
+            text = query.strip().lower()
+            labels = dict(STATUS_LABELS)
+            if read_setting(self._db, "publish.template"):
+                labels["pending_config"] = "待发布"
+            matched = [status for status, label in labels.items() if text in label]
+            marks = ", ".join("?" * len(matched))
+            clauses.append(
+                "(instr(lower(p.title || ' ' || p.folder_name || ' ' || p.sku), ?) > 0 "
+                f"OR p.status IN ({marks}))"
+            )
+            params.extend([text, *matched])
+        if status:
+            clauses.append("p.status = ?")
+            params.append(status)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self._db.query(f"{_SELECT} {where} ORDER BY p.id DESC", tuple(params))
+        return [_to_summary(row) for row in rows]
+
+    def counts(self) -> dict:
+        rows = self._db.query("SELECT status, COUNT(*) AS n FROM products GROUP BY status")
+        by_status = {row["status"]: row["n"] for row in rows}
+        return {
+            "total": sum(by_status.values()),
+            "templateReady": bool(read_setting(self._db, "publish.template")),
+            "images": self._db.query("SELECT COUNT(*) AS n FROM product_images")[0]["n"],
+            "byStatus": {status: by_status.get(status, 0) for status in STATUS_LABELS},
+        }
+
+    def get(self, product_id: int) -> dict:
+        rows = self._db.query(f"{_SELECT} WHERE p.id = ?", (product_id,))
+        if not rows:
+            raise UserError("商品不存在，可能已被删除")
+        images = self._db.query(
+            "SELECT * FROM product_images WHERE product_id = ? ORDER BY position", (product_id,)
+        )
+        return {
+            **_to_summary(rows[0]),
+            "folderPath": rows[0]["folder_path"],
+            "titleSource": rows[0]["title_source"],
+            "images": [to_image(row) for row in images],
+        }
+
+    def update(self, product_id: int, title: str, sku: str) -> dict:
+        title, sku = normalize(title), sku.strip()
+        if not sku:
+            raise UserError("货号不能为空")
+        if len(sku) > SKU_MAX_LENGTH:
+            raise UserError(f"货号不能超过 {SKU_MAX_LENGTH} 个字符")
+        current = self.get(product_id)
+        source = current["titleSource"] if title == current["title"] else "manual"
+        try:
+            with self._db.transaction() as conn:
+                conn.execute(
+                    "UPDATE products SET title = ?, title_source = ?, sku = ?, updated_at = ? "
+                    "WHERE id = ?",
+                    (title, source, sku, now_text(), product_id),
+                )
+                _refresh_status(conn, product_id)
+                add_event(conn, "修改标题或货号", product_id)
+        except sqlite3.IntegrityError as exc:
+            raise UserError(f"货号 {sku} 已被其他商品使用") from exc
+        return self.get(product_id)
+
+    def reorder_images(self, product_id: int, image_ids: list[int]) -> dict:
+        product = self.get(product_id)
+        if not product["canReorder"]:
+            raise UserError("已创建的商品不能再调整图片顺序")
+        if sorted(image["id"] for image in product["images"]) != sorted(image_ids):
+            raise UserError("图片列表已变化，请刷新后再调整顺序")
+        with self._db.transaction() as conn:
+            _write_order(conn, image_ids)
+        return self.get(product_id)
+
+    def set_covers(self, product_ids: list[int], position: int) -> dict:
+        """把每款的第 position 张（从 1 开始）设为首图；张数不够或已创建的跳过。"""
+        if position < 1:
+            raise UserError("图片序号从 1 开始")
+        skipped = []
+        with self._db.transaction() as conn:
+            for product_id in product_ids:
+                product = self.get(product_id)
+                image_ids = [image["id"] for image in product["images"]]
+                if not product["canReorder"] or len(image_ids) < position:
+                    skipped.append(product["folderName"])
+                    continue
+                image_ids.insert(0, image_ids.pop(position - 1))
+                _write_order(conn, image_ids)
+            updated = len(product_ids) - len(skipped)
+            add_event(conn, f"批量把第 {position} 张设为首图：{updated} 款，跳过 {len(skipped)} 款")
+        return {"updated": updated, "skipped": skipped}
+
+    def delete(self, product_ids: list[int]) -> dict:
+        with self._db.transaction() as conn:
+            deleted = sum(
+                conn.execute("DELETE FROM products WHERE id = ?", (product_id,)).rowcount
+                for product_id in product_ids
+            )
+            add_event(conn, f"删除 {deleted} 款商品记录，源文件未改动")
+        return {"deleted": deleted}
+
+    def validate(
+        self, product_ids: list[int], shared_issues: list[str] | None = None
+    ) -> list[dict]:
+        """本地预览按商品记录判断是否需要通用图，发布时由目标店铺决定。"""
+        report = []
+        for product_id in product_ids:
+            product = self.get(product_id)
+            missing = [i["fileName"] for i in product["images"] if not Path(i["path"]).is_file()]
+            issues = list(product["issues"])
+            if missing:
+                issues.append(f"{len(missing)} 张图片找不到：{'、'.join(missing[:3])}")
+            if shared_issues and not product["collectBoxId"]:
+                issues.extend(shared_issues)
+            report.append(
+                {
+                    **{key: product[key] for key in _PREVIEW_KEYS},
+                    "imagePaths": [image["path"] for image in product["images"]],
+                    "issues": issues,
+                }
+            )
+        return report
+
+    def export_preview(
+        self, product_ids: list[int], path: str = "", shared_issues: list[str] | None = None
+    ) -> dict:
+        """导出预览数据；不给路径时放到数据目录的 exports。"""
+        target = Path(path) if path else self._default_export_path()
+        content = {
+            "exportedAt": now_text(),
+            "sharedImagesInCarousel": self._db.query(f"{_SELECT} LIMIT 1")[0]["carousel_extra"],
+            "products": self.validate(product_ids, shared_issues),
+        }
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps(content, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError as exc:
+            raise UserError("预览文件写入失败，请换一个保存位置") from exc
+        return {"path": str(target)}
+
+    def _default_export_path(self) -> Path:
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        return self._db.data_dir / "exports" / f"preview-{stamp}.json"
+
+    def refresh_preparing(self, conn: sqlite3.Connection) -> None:
+        """通用图变化会影响轮播张数，准备阶段的商品要重新判断状态。"""
+        marks = ", ".join("?" * len(PREPARING_STATUSES))
+        rows = conn.execute(
+            f"SELECT id FROM products WHERE status IN ({marks})", PREPARING_STATUSES
+        ).fetchall()
+        for row in rows:
+            _refresh_status(conn, row["id"])
+
+    def open_folder(self, product_id: int) -> None:
+        folder = Path(self.get(product_id)["folderPath"])
+        if not folder.is_dir():
+            raise UserError("源文件夹已被移动或删除")
+        os.startfile(folder)
+
+    def image_path(self, image_id: int) -> Path:
+        rows = self._db.query("SELECT path FROM product_images WHERE id = ?", (image_id,))
+        if not rows:
+            raise UserError("图片不存在")
+        return Path(rows[0]["path"])
+
+
+def _save_folder(conn: sqlite3.Connection, folder: StyleFolder, batch_id: int) -> bool:
+    """返回 True 表示新建，False 表示更新已有商品。"""
+    now = now_text()
+    row = conn.execute(
+        "SELECT id, title_source FROM products WHERE folder_path = ?", (str(folder.path),)
+    ).fetchone()
+    if row is None:
+        source = "file" if folder.title else "none"
+        identity = (str(folder.path), folder.path.name, folder.title, source, _next_sku(conn))
+        product_id = conn.execute(
+            "INSERT INTO products (folder_path, folder_name, title, title_source, sku, "
+            "status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'needs_fix', ?, ?)",
+            (*identity, now, now),
+        ).lastrowid
+    else:
+        product_id = row["id"]
+        if folder.title and row["title_source"] != "manual":
+            conn.execute(
+                "UPDATE products SET title = ?, title_source = 'file', updated_at = ? WHERE id = ?",
+                (folder.title, now, product_id),
+            )
+    conn.execute("UPDATE products SET import_batch_id = ? WHERE id = ?", (batch_id, product_id))
+    _sync_images(conn, product_id, folder)
+    _refresh_status(conn, product_id)
+    return row is None
+
+
+def _next_sku(conn: sqlite3.Connection) -> str:
+    day = date.today().strftime("%y%m%d")
+    while True:
+        value = conn.execute(
+            "INSERT INTO sku_sequences (day, last_value) VALUES (?, 1) "
+            "ON CONFLICT(day) DO UPDATE SET last_value = last_value + 1 RETURNING last_value",
+            (day,),
+        ).fetchone()["last_value"]
+        sku = f"{day}-{value:03d}"
+        # 用户可能手工填过同样的货号，撞上就取下一个
+        if not conn.execute("SELECT 1 FROM products WHERE sku = ?", (sku,)).fetchone():
+            return sku
+
+
+def _sync_images(conn: sqlite3.Connection, product_id: int, folder: StyleFolder) -> None:
+    """保留用户排好的顺序，新图接在后面，磁盘上没有的移除。"""
+    now = now_text()
+    existing = {
+        row["path"].lower(): row["id"]
+        for row in conn.execute(
+            "SELECT id, path FROM product_images WHERE product_id = ? ORDER BY position",
+            (product_id,),
+        )
+    }
+    on_disk = {str(image.path).lower() for image in folder.images}
+    for path, image_id in existing.items():
+        if path not in on_disk:
+            conn.execute("DELETE FROM product_images WHERE id = ?", (image_id,))
+    order = [image_id for path, image_id in existing.items() if path in on_disk]
+    for image in folder.images:
+        size = (image.width, image.height, image.size_bytes)
+        image_id = existing.get(str(image.path).lower())
+        if image_id is not None:
+            conn.execute(
+                "UPDATE product_images SET width = ?, height = ?, size_bytes = ?, updated_at = ? "
+                "WHERE id = ?",
+                (*size, now, image_id),
+            )
+            continue
+        cursor = conn.execute(
+            "INSERT INTO product_images (product_id, path, file_name, position, width, height, "
+            "size_bytes, created_at, updated_at) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?)",
+            (product_id, str(image.path), image.path.name, *size, now, now),
+        )
+        order.append(cursor.lastrowid)
+    _write_order(conn, order)
+
+
+def _write_order(conn: sqlite3.Connection, image_ids: list[int]) -> None:
+    conn.executemany(
+        "UPDATE product_images SET position = ?, updated_at = ? WHERE id = ?",
+        [(index, now_text(), image_id) for index, image_id in enumerate(image_ids)],
+    )
+
+
+def _refresh_status(conn: sqlite3.Connection, product_id: int) -> None:
+    row = conn.execute(f"{_SELECT} WHERE p.id = ?", (product_id,)).fetchone()
+    if row["status"] not in PREPARING_STATUSES:
+        return
+    status = preparing_status(_issues_of(row))
+    conn.execute("UPDATE products SET status = ? WHERE id = ?", (status, product_id))
+
+
+def _issues_of(row: sqlite3.Row) -> list[str]:
+    return find_issues(row["title"], row["sku"], row["image_count"], row["carousel_extra"])
+
+
+def _to_summary(row: sqlite3.Row) -> dict:
+    return {
+        "id": row["id"],
+        "title": row["title"],
+        "folderName": row["folder_name"],
+        "sku": row["sku"],
+        "status": row["status"],
+        "collectBoxId": row["collect_box_id"],
+        "imageCount": row["image_count"],
+        "coverImageId": row["cover_image_id"],
+        "canReorder": not row["collect_box_id"] and row["status"] in PREPARING_STATUSES,
+        "issues": _issues_of(row),
+        "updatedAt": row["updated_at"],
+    }
+
+
+def to_image(row: sqlite3.Row) -> dict:
+    return {
+        "id": row["id"],
+        "path": row["path"],
+        "fileName": row["file_name"],
+        "width": row["width"],
+        "height": row["height"],
+        "sizeBytes": row["size_bytes"],
+    }

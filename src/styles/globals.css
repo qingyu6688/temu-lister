@@ -1,0 +1,130 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+
+  /* 中性色都带一点蓝调；canvas 和 line 是半透明的，叠在玻璃上能透出背景 */
+  --color-canvas: rgb(176 212 246 / 0.28);
+  --color-surface: #ffffff;
+  --color-sunken: rgb(255 255 255 / 0.55);
+  --color-line: rgb(22 78 138 / 0.12);
+  --color-line-strong: rgb(22 78 138 / 0.26);
+  --color-ink: #10243c;
+  --color-body: #33475f;
+  --color-muted: #4a5f79;
+  --color-accent: #0a56b0;
+  --color-accent-soft: #e1efff;
+  /* 直接写在渐变背景上的文字 */
+  --color-on-brand: #0d2b4d;
+  --color-attention: #8a4b00;
+  --color-attention-soft: #fff0d4;
+  --color-success: #1c6b45;
+  --color-success-soft: #e5f5ec;
+  --color-danger: #a81f1a;
+
+  --shadow-card: 0 10px 22px -12px rgb(18 74 140 / 0.45);
+
+  --z-index-bar: 10;
+  --z-index-overlay: 40;
+  --z-index-toast: 50;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    /* 玻璃要有深浅变化的底才看得出通透，所以铺几团光斑 */
+    background:
+      radial-gradient(38% 46% at 8% 88%, rgb(134 191 246 / 0.95), transparent 72%),
+      radial-gradient(42% 44% at 74% 4%, rgb(140 224 244 / 0.9), transparent 72%),
+      radial-gradient(36% 48% at 98% 80%, rgb(158 184 255 / 0.85), transparent 72%),
+      radial-gradient(40% 40% at 42% 46%, rgb(255 255 255 / 0.9), transparent 75%),
+      linear-gradient(150deg, #b4d9ff 0%, #d8edff 50%, #c0dfff 100%);
+    color: var(--color-body);
+    font-size: 13px;
+    line-height: 1.5;
+    font-variant-numeric: tabular-nums;
+    user-select: none;
+    overflow: hidden;
+  }
+
+  input,
+  textarea,
+  [data-selectable] {
+    user-select: text;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-line-strong) transparent;
+  }
+
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 1px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    * {
+      animation: none !important;
+      transition: none !important;
+    }
+  }
+}
+
+@utility bg-brand {
+  background-image: linear-gradient(100deg, #1263cc, #0a76b4);
+}
+
+/* 液态玻璃：半透明填充、背景模糊，左上亮、右下弱的边缘高光 */
+@utility glass {
+  background: linear-gradient(150deg, rgb(255 255 255 / 0.7), rgb(255 255 255 / 0.5));
+  backdrop-filter: blur(26px) saturate(175%);
+  box-shadow:
+    inset 1px 1px 0 rgb(255 255 255 / 0.95),
+    inset -1px -1px 0 rgb(255 255 255 / 0.55),
+    inset 0 0 18px rgb(255 255 255 / 0.35),
+    0 18px 40px -20px rgb(18 74 140 / 0.45);
+
+  @media (prefers-reduced-transparency: reduce) {
+    background: #f3f9ff;
+    backdrop-filter: none;
+  }
+}
+
+/* 弹窗、菜单、浮动栏下面的内容杂，填充更实，保证文字清楚 */
+@utility glass-strong {
+  background: linear-gradient(150deg, rgb(255 255 255 / 0.9), rgb(240 248 255 / 0.8));
+  backdrop-filter: blur(22px) saturate(180%);
+  box-shadow:
+    inset 1px 1px 0 white,
+    inset -1px -1px 0 rgb(255 255 255 / 0.6),
+    0 0 0 1px rgb(22 78 138 / 0.08),
+    0 20px 48px -14px rgb(12 52 104 / 0.45);
+
+  @media (prefers-reduced-transparency: reduce) {
+    background: white;
+    backdrop-filter: none;
+  }
+}
+
+@layer utilities {
+  .animate-pop {
+    animation: pop 160ms ease-out;
+  }
+}
+
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}

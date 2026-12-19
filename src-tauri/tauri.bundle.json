@@ -1,0 +1,3 @@
+{
+  "bundle": { "resources": { "backend/": "backend/" } }
+}

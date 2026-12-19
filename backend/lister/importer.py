@@ -1,0 +1,80 @@
+"""扫描「总目录 / 款式 / 图片」。这里只读文件，不碰数据库。"""
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .errors import UserError
+from .images import ImageInfo, is_image, probe
+from .titles import read_title_file
+
+
+@dataclass
+class StyleFolder:
+    path: Path
+    title: str
+    images: list[ImageInfo]
+
+
+@dataclass
+class ScanResult:
+    folders: list[StyleFolder] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+
+def natural_key(name: str) -> list[tuple[int, int, str]]:
+    """让 2.jpg 排在 10.jpg 前面。"""
+    return [
+        (0, int(part), "") if part.isdecimal() else (1, 0, part)
+        for part in re.split(r"(\d+)", name.lower())
+        if part
+    ]
+
+
+def read_images(folder: Path) -> tuple[list[ImageInfo], list[str]]:
+    """按自然顺序读取文件夹里的图片，损坏的跳过并给出提示。"""
+    images: list[ImageInfo] = []
+    warnings: list[str] = []
+    files = sorted((p for p in folder.iterdir() if is_image(p)), key=lambda p: natural_key(p.name))
+    for file in files:
+        try:
+            images.append(probe(file))
+        except UserError as exc:
+            warnings.append(f"{folder.name}：{exc}，已跳过")
+    return images, warnings
+
+
+def scan(root: Path, csv_titles: dict[str, str] | None = None) -> ScanResult:
+    """同一款两处都有标题时以 title.txt 为准，CSV 只补缺。"""
+    if not root.is_dir():
+        raise UserError("目录不存在，请重新选择")
+    result = ScanResult()
+    try:
+        children = sorted(
+            (p for p in root.iterdir() if p.is_dir()), key=lambda p: natural_key(p.name)
+        )
+        for child in children:
+            _scan_style(child, csv_titles or {}, result)
+        if not result.folders:
+            if any(is_image(p) for p in root.iterdir()):
+                raise UserError("这里直接放着图片。请选择上一级总目录，每个款式单独一个文件夹")
+            raise UserError("没有找到含图片的款式文件夹，支持 jpg、png、webp")
+    except OSError as exc:
+        raise UserError("目录读取失败，请检查访问权限") from exc
+    return result
+
+
+def _scan_style(folder: Path, csv_titles: dict[str, str], result: ScanResult) -> None:
+    images, warnings = read_images(folder)
+    result.warnings.extend(warnings)
+    if not images:
+        result.warnings.append(f"{folder.name}：没有可用图片，已跳过")
+        return
+    title = ""
+    try:
+        title = read_title_file(folder)
+    except UserError as exc:
+        result.warnings.append(str(exc))
+    result.folders.append(
+        StyleFolder(folder, title or csv_titles.get(folder.name.lower(), ""), images)
+    )
