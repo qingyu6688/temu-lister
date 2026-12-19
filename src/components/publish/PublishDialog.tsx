@@ -1,10 +1,13 @@
-import { useState } from "react";
+import { CircleNotchIcon } from "@phosphor-icons/react";
+import { useMemo, useRef, useState } from "react";
 
 import { Thumb } from "@/components/Thumb";
+import { BatchResults } from "@/components/ui/BatchResults";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
 import { usePublishStore } from "@/stores/publish";
 import type { PublishPlan, PublishPlanItem, PublishRoute } from "@/types";
+import { publishBatch } from "@/utils/batchPages";
 import { messageOf } from "@/utils/errors";
 
 const ROUTE_LABELS: Record<PublishRoute, string> = {
@@ -22,93 +25,117 @@ interface PublishDialogProps {
 export function PublishDialog({ plan, onClose, onLocate, onCheck }: PublishDialogProps) {
   const start = usePublishStore((state) => state.start);
   const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
   const [error, setError] = useState("");
   const { template, items } = plan;
-  const ready = items.filter((item) => item.blockers.length === 0);
-  const blocked = items.filter((item) => item.blockers.length > 0);
-  const usesSavedContent = ready.some((item) => item.route === "collect_box");
+  const batch = useMemo(() => publishBatch(items), [items]);
+  const { readyIds, usesSavedContent } = batch;
+  const close = (): void => {
+    if (!submitting.current) onClose();
+  };
 
   const submit = async (): Promise<void> => {
-    if (!onCheck()) return;
+    if (submitting.current || !readyIds.length || !onCheck()) return;
     if (!plan.planToken) {
       setError("确认信息不完整，请返回后重新核对发布");
       return;
     }
+    submitting.current = true;
     setBusy(true);
     setError("");
     try {
-      await start(
-        ready.map((item) => item.id),
-        template.shopId,
-        template.site,
-        plan.planToken,
-      );
+      await start(readyIds, template.shopId, template.site, plan.planToken);
       onClose();
     } catch (reason) {
+      submitting.current = false;
       setError(messageOf(reason));
       setBusy(false);
     }
   };
 
+  const summary = (
+    <div className="max-h-[28vh] overflow-y-auto">
+      {error && (
+        <p role="alert" className="mb-2 break-words text-danger">
+          {error}
+        </p>
+      )}
+      <dl className="grid grid-cols-3 gap-3 rounded-lg bg-canvas px-4 py-3">
+        <Fact label="目标店铺" value={template.shopName} />
+        <Fact label="站点" value={template.siteName} />
+        <Fact label="提交方式" value={usesSavedContent ? "含原采集箱内容" : "新款直发"} />
+        <Fact label="店铺模板" value={template.shopTemplate || "未使用"} />
+        <Fact label="产品模板" value={template.productTemplate || "未使用"} />
+        <Fact label="SKU 模板" value={template.skuTemplate || "未使用"} />
+      </dl>
+      {usesSavedContent && (
+        <p className="mt-2 text-attention">
+          「用原采集箱」的商品发布的是妙手里已保存的内容，在这里改过的标题和图片不会带过去。
+        </p>
+      )}
+    </div>
+  );
+
   return (
     <Dialog
       open
-      onClose={() => !busy && onClose()}
-      title="确认发布"
-      description={`选择 ${items.length} 款，实际提交 ${ready.length} 款，跳过 ${blocked.length} 款。点击发布会提交真实任务。`}
+      onClose={close}
+      title={busy ? "正在提交发布任务" : "确认发布"}
+      description={`共选 ${items.length} 款，跳过 ${batch.problems.length} 款，实际提交 ${readyIds.length} 款。筛选和翻页不改变提交范围。`}
       className="w-[900px]"
       footer={
-        <>
-          <Button variant="ghost" disabled={busy} onClick={onClose}>
-            返回修改
-          </Button>
-          <Button
-            variant="primary"
-            disabled={busy || ready.length === 0}
-            onClick={() => void submit()}
-          >
-            {busy ? "正在提交" : `发布 ${ready.length} 款到 ${template.shopName}`}
-          </Button>
-        </>
+        busy ? null : (
+          <>
+            <span className="mr-auto self-center text-attention">
+              确认后将向妙手提交真实发布任务。
+            </span>
+            <Button variant="ghost" onClick={close}>
+              返回修改
+            </Button>
+            <Button variant="primary" disabled={!readyIds.length} onClick={() => void submit()}>
+              发布 {readyIds.length} 款到
+              <span className="max-w-56 truncate" title={template.shopName}>
+                {template.shopName}
+              </span>
+            </Button>
+          </>
+        )
       }
     >
-      <div className="sticky top-0 z-10 bg-white pb-2">
-        <dl className="grid grid-cols-3 gap-3 rounded-lg bg-canvas px-4 py-3">
-          <Fact label="目标店铺" value={template.shopName} />
-          <Fact label="站点" value={template.siteName} />
-          <Fact label="提交方式" value={usesSavedContent ? "含原采集箱内容" : "新款直发"} />
-          <Fact label="店铺模板" value={template.shopTemplate || "未使用"} />
-          <Fact label="产品模板" value={template.productTemplate || "未使用"} />
-          <Fact label="SKU 模板" value={template.skuTemplate || "未使用"} />
-        </dl>
-        {error && (
-          <p role="alert" className="mb-3 text-danger">
-            {error}
-          </p>
-        )}
-        {usesSavedContent && (
-          <p className="mt-2 text-attention">
-            「用原采集箱」的商品发布的是妙手里已保存的内容，在这里改过的标题和图片不会带过去。
-          </p>
-        )}
-      </div>
-      <table className="w-full table-fixed text-left">
-        <thead className="border-b border-line text-xs text-muted">
-          <tr>
-            <th className="w-15 py-2 font-normal">首图</th>
-            <th className="font-normal">标题</th>
-            <th className="w-28 font-normal">货号</th>
-            <th className="w-12 font-normal">图片</th>
-            <th className="w-24 font-normal">方式</th>
-            <th className="w-48 font-normal">状态</th>
-          </tr>
-        </thead>
-        <tbody>
-          {[...blocked, ...ready].map((item) => (
-            <PlanRow key={item.id} item={item} onLocate={onLocate} />
-          ))}
-        </tbody>
-      </table>
+      {busy ? (
+        <>
+          {summary}
+          <div role="status" className="mt-5 flex items-center gap-3 pb-3">
+            <CircleNotchIcon size={22} className="shrink-0 animate-spin text-accent" />
+            <p>
+              正在重新核对全部商品资料，通过后将自动向妙手提交 {readyIds.length} 款。
+              请勿重复点击或关闭程序。
+            </p>
+          </div>
+        </>
+      ) : (
+        <BatchResults batch={batch} problemLabel="只看跳过" summary={summary}>
+          {(rows) => (
+            <table className="w-full table-fixed text-left">
+              <thead className="border-b border-line text-xs text-muted">
+                <tr>
+                  <th className="w-15 py-2 font-normal">首图</th>
+                  <th className="font-normal">标题</th>
+                  <th className="w-28 font-normal">货号</th>
+                  <th className="w-12 font-normal">图片</th>
+                  <th className="w-24 font-normal">方式</th>
+                  <th className="w-48 font-normal">状态</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((item) => (
+                  <PlanRow key={item.id} item={item} onLocate={onLocate} />
+                ))}
+              </tbody>
+            </table>
+          )}
+        </BatchResults>
+      )}
     </Dialog>
   );
 }
@@ -131,12 +158,12 @@ function PlanRow({ item, onLocate }: { item: PublishPlanItem; onLocate: (id: num
         <Thumb kind="product" id={item.coverImageId} alt="" className="size-11 rounded-lg" />
       </td>
       <td className="py-2.5 pr-4">
-        <p data-selectable className="line-clamp-2 text-ink">
+        <p data-selectable className="line-clamp-2 break-words text-ink" title={item.title}>
           {item.title || "还没有标题"}
         </p>
         <p className="truncate text-xs text-muted">{item.folderName}</p>
       </td>
-      <td data-selectable className="truncate py-2.5 pr-3">
+      <td data-selectable className="truncate py-2.5 pr-3" title={item.sku}>
         {item.sku}
       </td>
       <td className="py-2.5">{item.imageCount}</td>
@@ -150,7 +177,7 @@ function PlanRow({ item, onLocate }: { item: PublishPlanItem; onLocate: (id: num
           </p>
         )}
       </td>
-      <td className="py-2.5">
+      <td className="break-words py-2.5">
         {item.blockers.length === 0 ? (
           <span className="font-medium text-success">可以发布</span>
         ) : (

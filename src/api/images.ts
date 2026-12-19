@@ -14,7 +14,9 @@ export function getThumb(kind: ImageKind, id: number, size: ThumbSize): Promise<
   const request = call<string>("images.thumb", { kind, id, size });
   thumbCache.set(key, request);
   // 失败的不缓存，文件恢复后能重新加载
-  request.catch(() => thumbCache.delete(key));
+  request.catch(() => {
+    if (thumbCache.get(key) === request) thumbCache.delete(key);
+  });
   return request;
 }
 

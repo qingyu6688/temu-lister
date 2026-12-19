@@ -66,9 +66,11 @@ export function Dialog({
             </Button>
           </header>
           {children && <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-4">{children}</div>}
-          <footer className="flex justify-end gap-2 border-t border-line px-5 py-3">
-            {footer}
-          </footer>
+          {footer !== null && (
+            <footer className="flex justify-end gap-2 border-t border-line px-5 py-3">
+              {footer}
+            </footer>
+          )}
         </Primitive.Content>
       </Primitive.Portal>
     </Primitive.Root>

@@ -1,12 +1,12 @@
 import { CaretDownIcon } from "@phosphor-icons/react";
 import { useState } from "react";
 
-import { validateProducts } from "@/api/products";
-import { getPublishPlan } from "@/api/publish";
+import { clearThumbCache } from "@/api/images";
 import { PublishDialog } from "@/components/publish/PublishDialog";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
 import { Menu, MenuItem } from "@/components/ui/Menu";
+import { useBatchCheck } from "@/hooks/useBatchCheck";
 import {
   getBatchIssue,
   getSelectionIssue,
@@ -18,6 +18,7 @@ import { usePublishStore } from "@/stores/publish";
 import { showError, showInfo } from "@/stores/toast";
 import type { PreviewItem, PublishPlan } from "@/types";
 
+import { BatchProgress } from "./BatchProgress";
 import { CoverDialog } from "./CoverDialog";
 import { PreviewDialog } from "./PreviewDialog";
 
@@ -41,6 +42,7 @@ export function SelectionBar() {
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
   const { queue, syncing, queueError } = usePublishStore();
   const [busy, setBusy] = useState(false);
+  const { run: check, progress, cancel } = useBatchCheck();
   const selected = selectBatchItems(items, checked);
   const ids = selected.map((item) => item.id);
   const close = () => setDialog(null);
@@ -73,11 +75,20 @@ export function SelectionBar() {
   const review = (kind: "preview" | "publish"): Promise<void> =>
     run(async () => {
       if (!checkBatch(selected)) return;
-      const result: OpenDialog =
-        kind === "preview"
-          ? { kind, report: await validateProducts(ids) }
-          : { kind, plan: await getPublishPlan(ids) };
-      if (checkBatch(selected)) setDialog(result);
+      let result: OpenDialog;
+      if (kind === "preview") {
+        const report = await check("preview", ids);
+        if (!report) return;
+        result = { kind, report };
+      } else {
+        const plan = await check("plan", ids);
+        if (!plan) return;
+        result = { kind, plan };
+      }
+      if (!checkBatch(selected)) return;
+      // 文件可能在导入后被替换，结果弹窗要读取本次校验后的首图。
+      clearThumbCache();
+      setDialog(result);
     });
 
   const beginEdit = (kind: "cover" | "delete"): void => {
@@ -100,7 +111,8 @@ export function SelectionBar() {
     });
 
   const changing = ids.some((id) => savingIds.includes(id) || reorderingIds.includes(id));
-  const blocked = busy || loading || !!loadError || ids.length === 0 || changing;
+  const blocked =
+    busy || !!progress || syncing || loading || !!loadError || ids.length === 0 || changing;
   const deleteIds = dialog?.kind === "delete" ? dialog.ids : [];
   const outside = checked.size - ids.length;
 
@@ -143,6 +155,16 @@ export function SelectionBar() {
             {changing ? "正在保存" : "核对发布"}
           </Button>
         </div>
+      )}
+      {progress && (
+        <Dialog
+          open
+          onClose={cancel}
+          title={progress.kind === "plan" ? "发布前核对" : "校验并预览"}
+          footer={null}
+        >
+          <BatchProgress progress={progress} onCancel={cancel} />
+        </Dialog>
       )}
       {dialog?.kind === "preview" && (
         <PreviewDialog
