@@ -25,8 +25,12 @@ export function ImageStrip({
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const order = useDragOrder(
     images.map((image) => image.id),
-    onReorder,
-    !locked && !reordering,
+    (next, destination) => {
+      // 设为首图后跟随实际第一张，保存失败时也能随原顺序回退。
+      if (destination === 0) setSelectedId(null);
+      onReorder(next);
+    },
+    !locked && !reviewPending && !reordering,
   );
 
   const found = images.findIndex((image) => image.id === selectedId);
@@ -37,27 +41,50 @@ export function ImageStrip({
   return (
     <div>
       <div className="grid grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] gap-2 [--preview:clamp(130px,21vh,198px)]">
-        <Thumb
-          kind="product"
-          id={selected.id}
-          size="large"
-          alt={selected.fileName}
-          className="h-(--preview) w-full rounded-lg [&_img]:object-contain"
-        />
+        <div
+          {...order.coverProps}
+          role="group"
+          aria-label="商品大图"
+          className="relative h-(--preview) min-w-0 rounded-lg"
+        >
+          <Thumb
+            kind="product"
+            id={selected.id}
+            size="large"
+            alt={selected.fileName}
+            className="pointer-events-none size-full rounded-lg [&_img]:object-contain"
+          />
+          {order.canSetCover && (
+            <div
+              className={cn(
+                "pointer-events-none absolute inset-0 grid place-items-center rounded-lg border-2 border-accent",
+                order.isTarget("cover") ? "bg-accent/20" : "border-dashed bg-white/40",
+              )}
+            >
+              <span className="rounded-md bg-accent px-2 py-1 text-xs font-medium text-white shadow-card">
+                {order.isTarget("cover") ? "松开设为首图" : "拖到这里设为首图"}
+              </span>
+            </div>
+          )}
+        </div>
         <ol className="grid h-(--preview) grid-cols-3 content-start gap-2 overflow-y-auto p-1">
           {images.map((image, position) => (
             <li
               key={image.id}
-              {...order.itemProps(position)}
               className={cn("transition-opacity", order.isDragging(position) && "opacity-40")}
             >
               <button
                 type="button"
+                {...order.itemProps(position)}
                 aria-label={`第 ${position + 1} 张，${image.fileName}`}
                 aria-pressed={position === index}
                 onClick={() => setSelectedId(image.id)}
                 className={cn(
                   "relative block w-full rounded-md outline-2 outline-offset-1",
+                  !locked &&
+                    !reordering &&
+                    images.length > 1 &&
+                    "cursor-grab active:cursor-grabbing",
                   position === index ? "outline-accent" : "outline-transparent",
                   order.isTarget(position) && "outline-dashed outline-ink",
                 )}
@@ -116,7 +143,9 @@ export function ImageStrip({
               ? "请先核对素材"
               : locked
                 ? "创建后不可排图"
-                : "拖动排序，自动保存"}
+                : images.length > 1
+                  ? "拖到大图设首图"
+                  : "首图用于商品和 SKU"}
         </span>
       </div>
     </div>

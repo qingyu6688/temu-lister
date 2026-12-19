@@ -1,37 +1,65 @@
 import { useState, type DragEvent } from "react";
 
-import { moveItem } from "@/utils/list";
+import { moveItem, resolveImageDrop, type ImageDrag, type ImageTarget } from "@/utils/list";
 
-/** 图片列表的拖动排序，松手后把新的 id 顺序交给 onReorder。 */
-export function useDragOrder(ids: number[], onReorder: (ids: number[]) => void, enabled = true) {
-  const [from, setFrom] = useState<number | null>(null);
-  const [over, setOver] = useState<number | null>(null);
+const IMAGE_MIME = "application/x-temu-lister-image";
 
-  const move = (start: number, end: number) => {
-    if (start !== end) onReorder(moveItem(ids, start, end));
+/** 缩略图之间按位置排序，商品大图另作首图落点。 */
+export function useDragOrder(
+  ids: number[],
+  onReorder: (ids: number[], destination: number) => void,
+  enabled = true,
+) {
+  const [drag, setDrag] = useState<ImageDrag | null>(null);
+  const [over, setOver] = useState<ImageTarget | null>(null);
+  const movable = enabled && ids.length > 1;
+
+  const move = (from: number, to: number): void => {
+    if (movable && from !== to) onReorder(moveItem(ids, from, to), to);
   };
-  const reset = () => {
-    setFrom(null);
+  const reset = (): void => {
+    setDrag(null);
     setOver(null);
   };
+  const destination = (target: ImageTarget): number | null =>
+    resolveImageDrop(ids, drag, target, movable);
 
-  const itemProps = (position: number) => ({
-    draggable: enabled,
-    onDragStart: (event: DragEvent) => {
-      event.dataTransfer.effectAllowed = "move";
-      // 不写入数据时，部分 WebView 不会触发 drop
-      event.dataTransfer.setData("text/plain", String(position));
-      setFrom(position);
-    },
+  const targetProps = (target: ImageTarget) => ({
     onDragOver: (event: DragEvent) => {
-      if (from === null) return;
       event.preventDefault();
-      setOver(position);
+      const valid = destination(target) !== null;
+      event.dataTransfer.dropEffect = valid ? "move" : "none";
+      setOver(valid ? target : null);
+    },
+    onDragLeave: (event: DragEvent) => {
+      if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))
+        return;
+      setOver((current) => (current === target ? null : current));
     },
     onDrop: (event: DragEvent) => {
       event.preventDefault();
-      if (from !== null) move(from, position);
+      const to = destination(target);
       reset();
+      if (
+        drag &&
+        to !== null &&
+        event.dataTransfer.getData(IMAGE_MIME) === String(ids[drag.from])
+      ) {
+        move(drag.from, to);
+      }
+    },
+  });
+
+  const itemProps = (position: number) => ({
+    ...targetProps(position),
+    draggable: movable,
+    onDragStart: (event: DragEvent) => {
+      if (!movable) return event.preventDefault();
+      event.dataTransfer.effectAllowed = "move";
+      // 自定义类型避免在标题输入框中意外插入图片编号。
+      event.dataTransfer.setData(IMAGE_MIME, String(ids[position]));
+      setDrag({ ids, from: position });
+      setOver(null);
     },
     onDragEnd: reset,
   });
@@ -39,7 +67,9 @@ export function useDragOrder(ids: number[], onReorder: (ids: number[]) => void, 
   return {
     move,
     itemProps,
-    isDragging: (position: number) => from === position,
-    isTarget: (position: number) => over === position && from !== null && from !== position,
+    coverProps: targetProps("cover"),
+    canSetCover: destination("cover") !== null,
+    isDragging: (position: number) => drag?.from === position,
+    isTarget: (target: ImageTarget) => over === target && destination(target) !== null,
   };
 }
