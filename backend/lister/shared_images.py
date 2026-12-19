@@ -2,14 +2,13 @@
 
 from pathlib import Path
 
-from PIL import Image
-
 from .database import Database, add_event, now_text
 from .errors import UserError
 from .importer import read_images
+from .paths import input_folder
 from .products import ProductService, to_image
 from .settings import read_setting, write_setting
-from .validation import DIRECT_FORMATS, DIRECT_MAX_BYTES, image_rule_issues
+from .validation import find_live_image_issues
 
 ENABLED_KEY = "shared_images.enabled"
 PLACEMENT_KEY = "shared_images.placement"
@@ -22,30 +21,7 @@ def find_shared_image_issues(shared: dict) -> list[str]:
         return []
     if shared["placement"] == "detail":
         return ["新款直发不支持「仅详情图」的通用图，请在发布模板里改位置"]
-    issues: list[str] = []
-    images = []
-    for entry in shared["images"]:
-        path = Path(entry["path"])
-        try:
-            size = path.stat().st_size
-            with Image.open(path) as image:
-                # 仅打开文件头无法识别数据被截断的图片。已超限的文件无需解码。
-                if size <= DIRECT_MAX_BYTES and image.format in DIRECT_FORMATS:
-                    image.load()
-                images.append(
-                    {
-                        "fileName": path.name,
-                        "format": image.format,
-                        "width": image.width,
-                        "height": image.height,
-                        "sizeBytes": size,
-                    }
-                )
-        except FileNotFoundError:
-            issues.append(f"通用图找不到：{path.name}")
-        except (OSError, SyntaxError, Image.DecompressionBombError):
-            issues.append(f"通用图无法读取：{path.name}")
-    return [*issues, *image_rule_issues(images, "通用图")]
+    return find_live_image_issues(shared["images"], "通用图")
 
 
 class SharedImageService:
@@ -68,7 +44,7 @@ class SharedImageService:
 
     def load_folder(self, path: str) -> dict:
         """用文件夹里的图片替换当前通用图，并自动启用。"""
-        folder = Path(path.strip().strip('"'))
+        folder = input_folder(path)
         if not folder.is_dir():
             raise UserError("目录不存在，请重新选择")
         images, warnings = read_images(folder)

@@ -10,7 +10,9 @@ from pathlib import Path
 from playwright.sync_api import Locator, Page, Request, Response, Route
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
+from .confirmation import verified_picture
 from .errors import RejectedError, UnknownOutcomeError, UnsentError
+from .miaoshou import check_response
 
 COLLECT_BOX_URL = "https://erp.91miaoshou.com/pddkj_choice/collect_box/items"
 EDITOR = ".collect-box-editor-dialog-V2"
@@ -123,16 +125,31 @@ class ProductEditor:
         self._pick_template(self._open_dropdown("引用SKU模板"), name, "SKU 模板")
         dialog = self._page.locator(".jx-dialog:visible").filter(has_text="引用方式")
         dialog.get_by_text("直接以模板内容覆盖").click()
-        before = self.sku_count()
-        dialog.get_by_role("button", name="确定", exact=True).click()
-        self._wait_until(lambda: self.sku_count() not in (0, before))
+        # 同规格数的模板也可能改价，不能靠行数变化推断已经套用成功。
+        try:
+            with self._page.expect_response(
+                lambda r: r.url.split("?")[0].endswith("/rebuildCollectItemInfoBySkuTemplate"),
+                timeout=STEP_TIMEOUT_MS,
+            ) as result:
+                dialog.get_by_role("button", name="确定", exact=True).click()
+            response = result.value
+            body = response.json()
+        except (PlaywrightTimeout, ValueError) as exc:
+            raise UnsentError("没有收到 SKU 模板应用回执，请核对规格和价格") from exc
+        if not response.ok or not isinstance(body, dict) or body.get("result") != "success":
+            raise UnsentError("SKU 模板应用失败，请在妙手核对该模板")
         self._settle()
+        if not self._wait_until(lambda: self.sku_count() > 0):
+            raise UnsentError("SKU 模板没有带出规格，请在妙手检查")
 
     def choose_freight(self, name: str) -> None:
         self._pick_option(self._item("运费模板"), name, "运费模板")
 
     def choose_warehouse(self, name: str) -> None:
         """仓库分两级：先是仓库类型，展开后才是具体仓库。"""
+        if self._selected_warehouses():
+            self.verify_warehouse(name)
+            return
         self._item("发货仓库").locator(".jx-cascader__search-input").click()
         self._settle()
         menus = self._page.locator(".jx-cascader-menu:visible")
@@ -143,10 +160,22 @@ class ProductEditor:
             self._settle()
             target = menus.last.locator(".jx-cascader-node").filter(has_text=_exact(name))
             if target.count():
-                target.first.locator(".jx-checkbox").click()
+                self._require_unique(target, "发货仓库")
+                checkbox = target.locator(".jx-checkbox")
+                if "is-checked" not in (checkbox.get_attribute("class") or "").split():
+                    checkbox.click()
                 self._close_popup()
+                self.verify_warehouse(name)
                 return
         raise UnsentError(f"发货仓库里没有「{name}」。店铺授权过期时仓库会是空的，请到妙手检查")
+
+    def _selected_warehouses(self) -> list[str]:
+        tags = self._item("发货仓库").locator(".jx-tag:visible").all_inner_texts()
+        return [tag.rsplit(" / ", 1)[-1].strip() for tag in tags if tag.strip()]
+
+    def verify_warehouse(self, name: str) -> None:
+        if self._selected_warehouses() != [name]:
+            raise UnsentError(f"未能确认发货仓库为「{name}」，请核对妙手模板的预选仓库")
 
     def choose_size_chart(self, name: str) -> None:
         self._pick_option(self._item("尺码表"), name, "尺码表")
@@ -159,7 +188,8 @@ class ProductEditor:
         option = self._page.locator(".jx-cascader-node:visible").filter(has_text=_exact(name))
         if not self._appears(option):
             raise UnsentError(f"制造地点里没有「{name}」")
-        option.first.click()
+        self._require_unique(option, "制造地点")
+        option.click()
         self._close_popup()
 
     def set_stock(self, stock: int) -> None:
@@ -172,12 +202,19 @@ class ProductEditor:
         dialog.get_by_role("button", name="确定", exact=True).click()
         self._settle()
 
-    def upload_carousel(self, images: list[Path]) -> None:
+    def upload_carousel(self, images: list[Path], digests: dict[Path, str] | None = None) -> None:
         """逐张上传，保证妙手里的顺序和本地一致。"""
         for count, image in enumerate(images, 1):
             self._form.get_by_text("上传图片", exact=True).first.click()
             popup = self._page.locator(".jx-popper:visible").filter(has_text="本地上传").last
-            popup.locator("input[type=file]").set_input_files(str(image))
+            chooser = popup.locator("input[type=file]")
+            if digests is None:
+                # 独立演练没有本地发布计划。
+                chooser.set_input_files(str(image))
+            else:
+                data = verified_picture(image, digests.get(image, ""))
+                mime = "image/png" if data.startswith(b"\x89PNG") else "image/jpeg"
+                chooser.set_input_files({"name": image.name, "mimeType": mime, "buffer": data})
             uploaded = self._wait_until(
                 lambda expected=count: self._carousel_count() == expected, UPLOAD_TIMEOUT_MS
             )
@@ -242,10 +279,18 @@ class ProductEditor:
     def missing_required(self) -> list[str]:
         return list(dict.fromkeys(self._form.evaluate(_MISSING_REQUIRED_JS)))
 
-    def stock_is_empty(self) -> bool:
-        """库存列全是 0 或空。上架后没有库存，等于白发。"""
+    def stock_is_empty(self, expected: str = "") -> bool:
+        """先确认所有行可读且符合配置，留空沿用模板时才接受不同库存。"""
         values = self._form.evaluate(_STOCK_VALUES_JS)
-        return bool(values) and all(value in ("", "0") for value in values)
+        if (
+            not values
+            or len(values) != self.sku_count()
+            or any(not re.fullmatch(r"[0-9]+", value) for value in values)
+        ):
+            raise UnsentError("无法核对全部 SKU 库存，请检查店铺授权、发货仓库和规格行")
+        if expected and any(int(value) != int(expected) for value in values):
+            raise UnsentError("妙手库存与填写的库存不一致，请核对每个 SKU 的库存")
+        return all(int(value) == 0 for value in values)
 
     def _submit(self, button: Locator, action: str) -> dict | None:
         """点击按钮并等待指定接口的结果；页面校验没通过、请求没有发出时返回 None。"""
@@ -278,9 +323,7 @@ class ProductEditor:
             data = received[0].json()
         except ValueError as exc:
             raise UnknownOutcomeError("妙手返回了无法识别的内容") from exc
-        if data.get("result") != "success":
-            reason = data.get("reason") or data.get("message") or "没有说明原因"
-            raise RejectedError(f"妙手拒绝：{reason}")
+        check_response(received[0].status, data)
         return data
 
     def _check_publish_dialog(self, dialog: Locator, shop_name: str, site_name: str) -> str:
@@ -294,7 +337,10 @@ class ProductEditor:
         timing = dialog.locator("label.jx-radio.is-checked").all_inner_texts()
         if "立即发布" not in [value.strip() for value in timing]:
             return "发布时间不是「立即发布」"
-        if "不翻译" not in text:
+        translations = dialog.locator(
+            ".jx-select__selected-item:visible, label.jx-radio.is-checked"
+        ).all_inner_texts()
+        if "不翻译" not in [value.strip() for value in translations]:
             return "自动翻译不是「不翻译」"
         return ""
 
@@ -319,7 +365,8 @@ class ProductEditor:
         )
         if not self._appears(option):
             raise UnsentError(f"{label}里没有「{name}」，请检查名称或在妙手里同步")
-        option.first.click()
+        self._require_unique(option, label)
+        option.click()
         self._settle()
 
     def _close_popup(self) -> None:
@@ -344,7 +391,8 @@ class ProductEditor:
         ).filter(has_text=_exact(name))
         if not self._appears(option):
             raise UnsentError(f"妙手里找不到店铺「{name}」，可能授权已失效")
-        option.first.click()
+        self._require_unique(option, "店铺")
+        option.click()
         self._settle(2)
 
     def _choose_site(self, name: str) -> None:
@@ -384,7 +432,13 @@ class ProductEditor:
         item = popup.locator(".template-item").filter(has_text=_exact(name))
         if not self._appears(item):
             raise UnsentError(f"妙手的{kind}里没有「{name}」，名称要完全一致")
-        item.first.click()
+        self._require_unique(item, kind)
+        item.click()
+
+    @staticmethod
+    def _require_unique(options: Locator, label: str) -> None:
+        if options.count() != 1:
+            raise UnsentError(f"妙手中有多个同名{label}，请修改名称后再试")
 
     def _appears(self, locator: Locator) -> bool:
         try:

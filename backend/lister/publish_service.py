@@ -2,14 +2,17 @@
 
 import csv
 import io
-from collections.abc import Callable
-from datetime import datetime, timedelta
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 
 from .browser import is_trusted_url
+from .confirmation import plan_snapshot
 from .connection import ConnectionService
-from .database import Database, add_event
+from .database import Database, add_event, now_text
 from .direct_publish import DirectPublisher, DirectRequest
 from .errors import RejectedError, UnknownOutcomeError, UnsentError, UserError
 from .products import ProductService
@@ -20,8 +23,6 @@ from .publish_template import PublishTemplateService
 from .shared_images import SharedImageService, find_shared_image_issues
 from .validation import STATUS_LABELS, find_direct_image_issues
 
-# 妙手的记录可能晚一点才出现，刚提交的不允许马上认定为「没有提交」
-RELEASE_WAIT = timedelta(minutes=2)
 CSV_HEADERS = (
     "货号",
     "标题",
@@ -56,21 +57,59 @@ class PublishService:
         self._direct = direct
         self._store = PublishTaskStore(db)
         self._queue = PublishQueue(self._store, interval)
+        self._operation = threading.Lock()
         self._store.recover_interrupted()
+
+    def is_busy(self) -> bool:
+        return self._operation.locked() or self._queue.state()["running"]
+
+    @contextmanager
+    def _exclusive(self) -> Iterator[None]:
+        # 回查在网络请求返回后才写库。整个过程不能与新提交、解锁交错。
+        if not self._operation.acquire(blocking=False):
+            raise UserError("正在处理发布或回查，请稍后再试")
+        try:
+            if self._queue.state()["running"]:
+                raise UserError("还有发布任务正在提交，请等队列结束后再操作")
+            yield
+        finally:
+            self._operation.release()
+
+    def save_credentials(self, key: str, secret: str) -> dict:
+        """持锁至新凭据和模板草稿写入完成，避免回查读到两个账号的数据。"""
+        with self._exclusive():
+            return self._connection.save(key, secret)
 
     def plan(self, product_ids: list[int]) -> dict:
         """确认页的数据：发到哪里、每款走哪条路径、哪些不能发。不产生任何远程操作。"""
         template = self._template.require()
-        items = self._plan_items(product_ids, _to_target(template), self._shared.get())
-        return {"template": template, "items": items}
+        shared = self._shared.get()
+        items, products = self._plan_items(product_ids, _to_target(template), shared)
+        ready = [p for p, item in zip(products, items, strict=True) if not item["blockers"]]
+        return {
+            "template": template,
+            "items": items,
+            "planToken": plan_snapshot(template, shared, ready)[0],
+        }
 
-    def _plan_items(self, product_ids: list[int], target: Target, shared: dict) -> list[dict]:
+    def _plan_items(
+        self, product_ids: list[int], target: Target, shared: dict
+    ) -> tuple[list[dict], list[dict]]:
+        if not isinstance(product_ids, list) or any(
+            type(product_id) is not int or product_id <= 0 for product_id in product_ids
+        ):
+            raise UserError("发布商品编号无效，请重新选择")
+        if len(set(product_ids)) != len(product_ids):
+            raise UserError("同一商品不能在本次发布中重复选择")
         in_carousel = shared["enabled"] and shared["placement"] != "detail"
         carousel_extra = len(shared["images"]) if in_carousel else 0
         shared_issues: list[str] | None = None
         items = []
-        for item in self._products.validate(product_ids):
-            product = self._store.with_target_box(self._products.get(item["id"]), target)
+        products = []
+        sources = self._store.source_index(target)
+        for item in self._products.validate(product_ids, for_publish=True):
+            product = self._store.with_target_box(self._products.get(item["id"]), target, sources)
+            products.append(product)
             if product["collectBoxId"]:
                 # 发布的是妙手里已保存的内容，本地图片和标题不影响
                 blockers = []
@@ -84,11 +123,26 @@ class PublishService:
             if locked:
                 blockers.insert(0, locked)
             route = "collect_box" if product["collectBoxId"] else "direct"
-            items.append({**item, "route": route, "blockers": blockers})
-        return items
+            items.append(
+                {
+                    **item,
+                    "collectBoxId": product["collectBoxId"],
+                    "route": route,
+                    "blockers": blockers,
+                }
+            )
+        return items, products
 
-    def start(self, product_ids: list[int], shop_id: str, site: str) -> dict:
+    def start(
+        self, product_ids: list[int], shop_id: str, site: str, plan_token_value: str | None = None
+    ) -> dict:
         """用户在确认页点了发布之后才会调用。"""
+        with self._exclusive():
+            return self._start(product_ids, shop_id, site, plan_token_value)
+
+    def _start(
+        self, product_ids: list[int], shop_id: str, site: str, plan_token_value: str | None = None
+    ) -> dict:
         template = self._template.require()
         if (template["shopId"], template["site"]) != (shop_id, site):
             raise UserError("店铺或站点和当前发布模板不一致，请重新打开确认页")
@@ -96,19 +150,18 @@ class PublishService:
             raise UserError("没有可以发布的商品")
         target = _to_target(template)
         shared = self._shared.get()
-        items = self._plan_items(product_ids, target, shared)
+        items, products = self._plan_items(product_ids, target, shared)
         blocked = [item for item in items if item["blockers"]]
         if blocked:
             first = blocked[0]
             raise UserError(
                 f"{first['folderName']} 现在不能发布：{first['blockers'][0]}。请重新打开确认页"
             )
+        token, digests = plan_snapshot(template, shared, products)
+        if plan_token_value is not None and plan_token_value != token:
+            raise UserError("发布内容已改变，请重新打开确认页")
         # 固定本次确认的内容，之后再改商品、模板或通用图，不影响已确认的这一批
-        products = [
-            self._store.with_target_box(self._products.get(product_id), target)
-            for product_id in product_ids
-        ]
-        submit = partial(self._submit, template=template, shared=shared)
+        submit = partial(self._submit, template=template, shared=shared, digests=digests)
         state = self._queue.start(products, target, submit)
         with self._db.transaction() as conn:
             where = f"{template['shopName']} {template['siteName']}"
@@ -129,28 +182,20 @@ class PublishService:
 
     def sync(self) -> dict:
         """只读取发布记录，不会提交或重试任何商品。"""
-        if self._queue.state()["running"]:
-            raise UserError("正在发布，请等队列结束后再回查")
-        since = self._store.oldest_open_attempt()
-        records, complete = self._connection.client().list_publish_records(since)
-        site_codes = {s["name"]: s["site"] for s in self._connection.options()["sites"]}
-        return merge_records(self._db, records, complete, site_codes)
+        with self._exclusive():
+            since = self._store.begin_sync()
+            checked_at = now_text()
+            records, complete = self._connection.client().list_publish_records(since)
+            site_codes = {s["name"]: s["site"] for s in self._connection.options()["sites"]}
+            return merge_records(self._db, records, complete, site_codes, checked_at=checked_at)
 
     def tasks(self) -> list[dict]:
         return self._store.list()
 
     def release(self, task_id: int) -> None:
         """回查过仍没有记录时，由用户确认这次没提交成功，解除防重锁。"""
-        task = self._store.get(task_id)
-        if task["status"] != "publish_unknown":
-            raise UserError("只有「发布待核对」的任务需要确认")
-        started = task["last_started_at"]
-        if not started or not task["checked_at"] or task["checked_at"] <= started:
-            raise UserError("请先同步妙手发布记录，再确认")
-        waited = datetime.fromisoformat(task["checked_at"]) - datetime.fromisoformat(started)
-        if waited < RELEASE_WAIT:
-            raise UserError("提交后不到 2 分钟就回查，记录可能还没出来。请稍后再同步一次")
-        self._store.mark_not_submitted(task_id)
+        with self._exclusive():
+            self._store.mark_not_submitted(task_id)
 
     def edit_url(self, task_id: int) -> str:
         url = self._store.get(task_id)["edit_url"]
@@ -187,7 +232,14 @@ class PublishService:
         return {"path": str(target)}
 
     def _submit(
-        self, product: dict, target: Target, attempt: Attempt, *, template: dict, shared: dict
+        self,
+        product: dict,
+        target: Target,
+        attempt: Attempt,
+        *,
+        template: dict,
+        shared: dict,
+        digests: dict[Path, str],
     ) -> tuple[str, str, str]:
         try:
             if product["collectBoxId"]:
@@ -200,7 +252,7 @@ class PublishService:
                 client.publish_collect_box(product["collectBoxId"], target.shop_id)
                 return "accepted", "", product["collectBoxId"]
             on_created = partial(self._store.record_created, attempt)
-            request = _to_request(product, template, shared, on_created)
+            request = _to_request(product, template, shared, on_created, digests)
             return "accepted", "", self._direct.publish(request)
         except RejectedError as exc:
             return "rejected", str(exc), exc.collect_box_id
@@ -211,11 +263,23 @@ class PublishService:
 
 
 def _to_request(
-    product: dict, template: dict, shared: dict, on_created: Callable[[str], None]
+    product: dict,
+    template: dict,
+    shared: dict,
+    on_created: Callable[[str], None],
+    digests: dict[Path, str],
 ) -> DirectRequest:
     own = [Path(image["path"]) for image in product["images"]]
     extra = [Path(image["path"]) for image in shared["images"]] if shared["enabled"] else []
-    return DirectRequest(product["title"], product["sku"], template, own + extra, on_created)
+    images = own + extra
+    return DirectRequest(
+        product["title"],
+        product["sku"],
+        template,
+        images,
+        on_created,
+        {path: digests[path] for path in images},
+    )
 
 
 def _to_target(template: dict) -> Target:

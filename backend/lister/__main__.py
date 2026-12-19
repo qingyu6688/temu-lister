@@ -6,9 +6,12 @@ import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from logging.handlers import RotatingFileHandler
+from pathlib import Path
 
 from lister.app import Application
 from lister.database import default_data_dir
+from lister.errors import UserError
+from lister.instance import own_data_dir
 
 WORKER_COUNT = 4
 LOG_MAX_BYTES = 2 * 1024 * 1024
@@ -22,7 +25,22 @@ def main() -> None:
     sys.stdout = sys.stderr
 
     data_dir = default_data_dir()
-    data_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        with own_data_dir(data_dir):
+            serve(data_dir, target)
+    except UserError as exc:
+        # 保留通信通道，让第二个窗口显示具体原因，不接触首个窗口的库。
+        for line in sys.stdin:
+            try:
+                request_id = json.loads(line).get("id")
+            except (ValueError, AttributeError):
+                request_id = None
+            reply = {"id": request_id, "ok": False, "error": str(exc)}
+            target.write(json.dumps(reply, ensure_ascii=False) + "\n")
+            target.flush()
+
+
+def serve(data_dir: Path, target) -> None:
     log_file = RotatingFileHandler(
         data_dir / "lister.log", maxBytes=LOG_MAX_BYTES, backupCount=2, encoding="utf-8"
     )

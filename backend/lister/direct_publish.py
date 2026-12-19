@@ -21,6 +21,7 @@ class DirectRequest:
     images: list[Path]
     # 正式队列在此保存采集箱回执。独立演练没有本地任务。
     on_created: Callable[[str], None] | None = None
+    digests: dict[Path, str] | None = None
 
 
 class DirectPublisher(Protocol):
@@ -61,13 +62,20 @@ class MiaoshouPagePublisher:
         editor.open()
         apply_template(editor, template)
         editor.fill_texts(request.title, request.sku)
-        editor.upload_carousel(request.images)
+        if editor.stock_is_empty(template.get("stock", "")):
+            raise UnsentError("所有规格的库存都是 0，请在发布模板里填写库存")
+        editor.verify_target(template["shopName"], template["siteName"])
+        if template.get("warehouse"):
+            editor.verify_warehouse(template["warehouse"])
+        editor.upload_carousel(request.images, request.digests)
         editor.fill_sku_previews()
         editor.verify_target(template["shopName"], template["siteName"])
+        if template.get("warehouse"):
+            editor.verify_warehouse(template["warehouse"])
         missing = editor.missing_required()
         if missing:
             raise UnsentError(f"妙手表单还缺必填项：{'、'.join(missing)}")
-        if editor.stock_is_empty():
+        if editor.stock_is_empty(template.get("stock", "")):
             raise UnsentError("所有规格的库存都是 0，请在发布模板里填写库存")
 
     def _submit(self, editor: ProductEditor, request: DirectRequest) -> str:
@@ -96,7 +104,7 @@ class MiaoshouPagePublisher:
             sku_count = editor.sku_count()
             if sku_count == 0:
                 missing.append("SKU")
-            elif editor.stock_is_empty():
+            elif editor.stock_is_empty(template.get("stock", "")):
                 missing.append("库存")
             return {"missing": missing, "skuCount": sku_count}
         finally:

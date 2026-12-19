@@ -1,6 +1,9 @@
 """商品状态和本地校验规则。"""
 
 import re
+from pathlib import Path
+
+from PIL import Image
 
 TITLE_MAX_LENGTH = 250
 CAROUSEL_MAX_IMAGES = 10
@@ -50,18 +53,49 @@ def find_issues(title: str, sku: str, image_count: int, carousel_extra: int) -> 
 
 def find_direct_image_issues(images: list[dict], carousel_extra: int) -> list[str]:
     """妙手「创建产品」页面对轮播图的硬性要求，只影响新款直发。"""
-    issues = image_rule_issues(images, "图片")
+    issues = find_live_image_issues(images, "图片")
     total = len(images) + carousel_extra
     if total < CAROUSEL_MIN_IMAGES:
         issues.insert(0, f"轮播图只有 {total} 张，至少 {CAROUSEL_MIN_IMAGES} 张")
     return issues
 
 
+def find_live_image_issues(entries: list[dict], kind: str) -> list[str]:
+    """只在预览和发布时读取磁盘，避免列表加载时重复解码所有款式的图片。"""
+    issues: list[str] = []
+    missing: list[str] = []
+    images = []
+    for entry in entries:
+        path = Path(entry["path"])
+        try:
+            size = path.stat().st_size
+            with Image.open(path) as image:
+                # 仅打开文件头无法识别数据被截断的图片。已超限的文件无需解码。
+                if size <= DIRECT_MAX_BYTES and image.format in DIRECT_FORMATS:
+                    image.load()
+                images.append(
+                    {
+                        "fileName": path.name,
+                        "format": image.format,
+                        "width": image.width,
+                        "height": image.height,
+                        "sizeBytes": size,
+                    }
+                )
+        except FileNotFoundError:
+            missing.append(path.name)
+        except (OSError, SyntaxError, Image.DecompressionBombError):
+            issues.append(f"{kind}无法读取：{path.name}")
+    if missing:
+        issues.insert(0, f"{len(missing)} 张{kind}找不到：{'、'.join(missing[:3])}")
+    return [*issues, *image_rule_issues(images, kind)]
+
+
 def _invalid_format(image: dict) -> bool:
-    if not image["fileName"].lower().endswith(DIRECT_SUFFIXES):
-        return True
-    # 通用图还会在确认、提交时读取文件内容，避免仅修改扩展名就通过检查。
-    return "format" in image and image["format"] not in DIRECT_FORMATS
+    return (
+        not image["fileName"].lower().endswith(DIRECT_SUFFIXES)
+        or image["format"] not in DIRECT_FORMATS
+    )
 
 
 def image_rule_issues(images: list[dict], kind: str) -> list[str]:

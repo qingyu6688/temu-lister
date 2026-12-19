@@ -2,12 +2,11 @@
 
 import json
 
-from .connection import ConnectionService
+from .connection import DRAFT_KEY, TEMPLATE_KEY, ConnectionService, target_matches
 from .database import Database, add_event
 from .errors import UserError
 from .settings import read_setting, write_setting
 
-TEMPLATE_KEY = "publish.template"
 NAME_MAX_LENGTH = 100
 NAME_FIELDS = (
     "shopTemplate",
@@ -27,13 +26,15 @@ class PublishTemplateService:
         self._connection = connection
 
     def get(self) -> dict | None:
-        text = read_setting(self._db, TEMPLATE_KEY)
+        text = read_setting(self._db, TEMPLATE_KEY) or read_setting(self._db, DRAFT_KEY)
         return json.loads(text) if text else None
 
     def require(self) -> dict:
         template = self.get()
         if template is None:
             raise UserError("请先在「发布模板」里设置店铺、站点和店铺模板名称")
+        if not template.get("shopId") or not target_matches(template, self._connection.options()):
+            raise UserError("店铺或站点已变化，请重新测试连接并核对发布模板")
         return template
 
     def save(self, params: dict) -> dict:
@@ -59,7 +60,10 @@ class PublishTemplateService:
         }
         used = names["shopTemplate"] or names["productTemplate"]
         with self._db.transaction() as conn:
+            if not target_matches(template, self._connection.options()):
+                raise UserError("店铺或站点重名或已变化，请在妙手核对后重新测试连接")
             write_setting(conn, TEMPLATE_KEY, json.dumps(template, ensure_ascii=False))
+            conn.execute("DELETE FROM settings WHERE key = ?", (DRAFT_KEY,))
             add_event(conn, f"设置发布模板：{shop['name']}，{site['name']}，{used}")
         return template
 

@@ -574,9 +574,10 @@ def test_shared_images_checked_once_and_kept_for_whole_batch(ready, tmp_path, di
     open_image = Image.open
 
     def open_and_disable(file):
-        # 模拟校验期间另一个请求停用通用图，不能改变本批已选定的图片。
-        opened.append(file)
-        ready("sharedImages.configure", enabled=False, placement="carousel")
+        # 从服务层模拟校验期间的设置变化，避免在同一线程重入界面操作锁。
+        if file == path:
+            opened.append(file)
+            ready.app._shared.configure(enabled=False, placement="carousel")
         return open_image(file)
 
     monkeypatch.setattr(Image, "open", open_and_disable)

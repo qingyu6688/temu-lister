@@ -66,7 +66,8 @@ class MiaoshouClient:
             with httpx.Client(
                 base_url=BASE_URL, timeout=TIMEOUT_SECONDS, transport=self._transport
             ) as client:
-                data = client.post(path, content=body.encode(), headers=headers).json()
+                response = client.post(path, content=body.encode(), headers=headers)
+                data = response.json()
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
             raise UnsentError("连接不上妙手，请检查网络或代理") from exc
         except httpx.TimeoutException as exc:
@@ -75,11 +76,11 @@ class MiaoshouClient:
             raise UnknownOutcomeError("和妙手的连接中断") from exc
         except ValueError as exc:
             raise UnknownOutcomeError("妙手返回了无法识别的内容") from exc
-        if not isinstance(data, dict):
-            raise UnknownOutcomeError("妙手返回了无法识别的内容")
-        if data.get("result") != "success":
-            raise _to_error(data)
-        return data.get("data") or {}
+        check_response(response.status_code, data)
+        result = data.get("data")
+        if result is not None and not isinstance(result, dict):
+            raise UnknownOutcomeError("妙手返回的数据格式异常，请核对结果")
+        return result or {}
 
     def list_shops(self) -> list[dict]:
         shops: list[dict] = []
@@ -126,7 +127,15 @@ class MiaoshouClient:
                 time.sleep(PAGE_INTERVAL_SECONDS)
             query = {"pageNo": page, "pageSize": RECORD_PAGE_SIZE, "filter": {}}
             data = self.post(PUBLISH_RECORDS_PATH, query)
-            batch = data.get("moveCollectDetailList") or []
+            batch = data.get("moveCollectDetailList")
+            if not isinstance(batch, list) or any(
+                not isinstance(row, dict)
+                or not row.get("moveCollectTaskDetailId")
+                or not row.get("gmtCreate")
+                or not row.get("shopId")
+                for row in batch
+            ):
+                raise UserError("妙手发布记录缺少关键字段，未完成回查，请稍后重试")
             for record in batch:
                 # 翻页期间有新任务插入时，同一条会出现在相邻两页
                 records[str(record.get("moveCollectTaskDetailId", ""))] = record
@@ -146,10 +155,27 @@ def _to_shop(shop: dict) -> dict:
     }
 
 
+def check_response(status: int, data: object) -> None:
+    """只有正常响应中的明确业务拒绝才可重试，网关错误不能视为未提交。"""
+    if not 200 <= status < 300 or not isinstance(data, dict):
+        raise UnknownOutcomeError("妙手返回状态异常，无法确认操作结果，请先回查")
+    if data.get("result") == "success":
+        return
+    detail = [data.get(key) for key in ("code", "reason", "message")]
+    if data.get("result") != "fail" or not any(
+        isinstance(value, str) and value.strip() for value in detail
+    ):
+        raise UnknownOutcomeError("妙手没有返回明确结果，请先回查")
+    raise _to_error(data)
+
+
 def _to_error(data: dict) -> UserError:
     code = str(data.get("code") or "")
     message = _describe_failure(data)
-    if code.startswith(_UNCERTAIN_CODE_PREFIXES):
+    failure = " ".join(str(data.get(k) or "") for k in ("code", "message", "reason")).lower()
+    if code.lower().startswith(_UNCERTAIN_CODE_PREFIXES) or any(
+        word in failure for word in ("timeout", "timed out", "gateway", "超时", "网关异常")
+    ):
         return UnknownOutcomeError(message)
     if "RateLimit" in code:
         return UnsentError(message)

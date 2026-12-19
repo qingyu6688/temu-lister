@@ -2,6 +2,7 @@
 
 import logging
 import os
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
@@ -20,6 +21,21 @@ from .publish_template import PublishTemplateService
 from .shared_images import SharedImageService
 
 EVENT_LIMIT = 300
+EDIT_METHODS = {
+    "connection.save",
+    "template.save",
+    "publish.start",
+    "publish.plan",
+    "products.update",
+    "products.import",
+    "products.delete",
+    "products.reorderImages",
+    "products.setCovers",
+    "sharedImages.configure",
+    "sharedImages.loadFolder",
+    "sharedImages.remove",
+    "sharedImages.reorder",
+}
 logger = logging.getLogger(__name__)
 
 
@@ -31,6 +47,7 @@ class Application:
         direct: DirectPublisher | None = None,
         submit_interval: float = SUBMIT_INTERVAL_SECONDS,
     ) -> None:
+        self._edit_lock = threading.RLock()
         self._db = Database(data_dir)
         self._products = ProductService(self._db)
         self._shared = SharedImageService(self._db, self._products)
@@ -58,7 +75,15 @@ class Application:
         if handler is None:
             return {"id": request_id, "ok": False, "error": "不支持的操作"}
         try:
-            result = handler(request.get("params") or {})
+            params = request.get("params") or {}
+            if not isinstance(params, dict):
+                raise UserError("请求参数格式有误")
+            # 确认时读取的款式、模板和图片必须来自同一次编辑状态。
+            if method in EDIT_METHODS:
+                with self._edit_lock:
+                    result = handler(params)
+            else:
+                result = handler(params)
             return {"id": request_id, "ok": True, "result": result}
         except UserError as exc:
             return {"id": request_id, "ok": False, "error": str(exc)}
@@ -98,7 +123,9 @@ class Application:
             "sharedImages.reorder": lambda p: shared.reorder(p["imageIds"]),
             "sharedImages.remove": lambda p: shared.remove(p["ids"]),
             "connection.get": lambda p: connection.get(),
-            "connection.save": lambda p: connection.save(p["appKey"], p.get("appSecret", "")),
+            "connection.save": lambda p: publish.save_credentials(
+                p["appKey"], p.get("appSecret", "")
+            ),
             "connection.test": lambda p: connection.test(),
             "connection.options": lambda p: connection.options(),
             "browser.open": lambda p: browser.open(),
@@ -107,7 +134,9 @@ class Application:
             "template.save": template.save,
             "template.check": lambda p: self._check_template(template.require()),
             "publish.plan": lambda p: publish.plan(p["ids"]),
-            "publish.start": lambda p: publish.start(p["ids"], p["shopId"], p["site"]),
+            "publish.start": lambda p: publish.start(
+                p["ids"], p["shopId"], p["site"], p.get("planToken")
+            ),
             "publish.queue": lambda p: publish.queue_state(),
             "publish.stop": lambda p: publish.stop(),
             "publish.sync": lambda p: publish.sync(),

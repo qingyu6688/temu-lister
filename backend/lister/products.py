@@ -9,9 +9,16 @@ from pathlib import Path
 from .database import Database, add_event, now_text
 from .errors import UserError
 from .importer import StyleFolder, scan
+from .paths import folder_key, input_folder
 from .settings import read_setting
 from .titles import normalize, read_title_csv
-from .validation import PREPARING_STATUSES, STATUS_LABELS, find_issues, preparing_status
+from .validation import (
+    PREPARING_STATUSES,
+    STATUS_LABELS,
+    find_issues,
+    find_live_image_issues,
+    preparing_status,
+)
 
 SKU_MAX_LENGTH = 64
 
@@ -49,17 +56,18 @@ class ProductService:
     def import_folder(self, path: str, title_csv: str = "") -> dict:
         csv_path = title_csv.strip().strip('"')
         csv_titles = read_title_csv(Path(csv_path)) if csv_path else {}
-        root = Path(path.strip().strip('"'))
+        root = input_folder(path)
         result = scan(root, csv_titles)
         created = updated = 0
         with self._db.transaction() as conn:
+            existing = _match_folders(conn, result.folders)
             batch_id = conn.execute(
                 "INSERT INTO import_batches (source_root, created_count, updated_count, "
                 "created_at) VALUES (?, 0, 0, ?)",
                 (str(root), now_text()),
             ).lastrowid
             for folder in result.folders:
-                if _save_folder(conn, folder, batch_id):
+                if _save_folder(conn, folder, batch_id, existing.get(folder.path)):
                     created += 1
                 else:
                     updated += 1
@@ -179,18 +187,20 @@ class ProductService:
         return {"deleted": deleted}
 
     def validate(
-        self, product_ids: list[int], shared_issues: list[str] | None = None
+        self,
+        product_ids: list[int],
+        shared_issues: list[str] | None = None,
+        *,
+        for_publish: bool = False,
     ) -> list[dict]:
-        """本地预览按商品记录判断是否需要通用图，发布时由目标店铺决定。"""
+        """发布时需先按店铺确定是否复用采集箱，只有直发款才重读本地图片。"""
         report = []
         for product_id in product_ids:
             product = self.get(product_id)
-            missing = [i["fileName"] for i in product["images"] if not Path(i["path"]).is_file()]
             issues = list(product["issues"])
-            if missing:
-                issues.append(f"{len(missing)} 张图片找不到：{'、'.join(missing[:3])}")
-            if shared_issues and not product["collectBoxId"]:
-                issues.extend(shared_issues)
+            if not for_publish and not product["collectBoxId"]:
+                issues.extend(find_live_image_issues(product["images"], "图片"))
+                issues.extend(shared_issues or [])
             report.append(
                 {
                     **{key: product[key] for key in _PREVIEW_KEYS},
@@ -243,12 +253,25 @@ class ProductService:
         return Path(rows[0]["path"])
 
 
-def _save_folder(conn: sqlite3.Connection, folder: StyleFolder, batch_id: int) -> bool:
+def _match_folders(conn: sqlite3.Connection, folders: list[StyleFolder]) -> dict[Path, sqlite3.Row]:
+    """旧库可能用不同路径记录同一目录，不能随意覆盖其中一款的货号和发布记录。"""
+    incoming = {folder_key(folder.path): folder.path for folder in folders}
+    existing: dict[Path, sqlite3.Row] = {}
+    for row in conn.execute("SELECT id, folder_path, title_source FROM products"):
+        path = incoming.get(folder_key(row["folder_path"]))
+        if path is None:
+            continue
+        if path in existing:
+            raise UserError(f"本地有多款商品指向同一目录，请先核对重复记录：{path}")
+        existing[path] = row
+    return existing
+
+
+def _save_folder(
+    conn: sqlite3.Connection, folder: StyleFolder, batch_id: int, row: sqlite3.Row | None
+) -> bool:
     """返回 True 表示新建，False 表示更新已有商品。"""
     now = now_text()
-    row = conn.execute(
-        "SELECT id, title_source FROM products WHERE folder_path = ?", (str(folder.path),)
-    ).fetchone()
     if row is None:
         source = "file" if folder.title else "none"
         identity = (str(folder.path), folder.path.name, folder.title, source, _next_sku(conn))
@@ -264,7 +287,10 @@ def _save_folder(conn: sqlite3.Connection, folder: StyleFolder, batch_id: int) -
                 "UPDATE products SET title = ?, title_source = 'file', updated_at = ? WHERE id = ?",
                 (folder.title, now, product_id),
             )
-    conn.execute("UPDATE products SET import_batch_id = ? WHERE id = ?", (batch_id, product_id))
+    conn.execute(
+        "UPDATE products SET import_batch_id = ?, folder_path = ?, folder_name = ? WHERE id = ?",
+        (batch_id, str(folder.path), folder.path.name, product_id),
+    )
     _sync_images(conn, product_id, folder)
     _refresh_status(conn, product_id)
     return row is None
@@ -287,26 +313,27 @@ def _next_sku(conn: sqlite3.Connection) -> str:
 def _sync_images(conn: sqlite3.Connection, product_id: int, folder: StyleFolder) -> None:
     """保留用户排好的顺序，新图接在后面，磁盘上没有的移除。"""
     now = now_text()
+    # 每款只读一层目录，按文件名匹配可在纠正旧路径时保留原图 ID 和排序。
     existing = {
-        row["path"].lower(): row["id"]
+        row["file_name"].lower(): row["id"]
         for row in conn.execute(
-            "SELECT id, path FROM product_images WHERE product_id = ? ORDER BY position",
+            "SELECT id, file_name FROM product_images WHERE product_id = ? ORDER BY position",
             (product_id,),
         )
     }
-    on_disk = {str(image.path).lower() for image in folder.images}
+    on_disk = {image.path.name.lower() for image in folder.images}
     for path, image_id in existing.items():
         if path not in on_disk:
             conn.execute("DELETE FROM product_images WHERE id = ?", (image_id,))
     order = [image_id for path, image_id in existing.items() if path in on_disk]
     for image in folder.images:
         size = (image.width, image.height, image.size_bytes)
-        image_id = existing.get(str(image.path).lower())
+        image_id = existing.get(image.path.name.lower())
         if image_id is not None:
             conn.execute(
-                "UPDATE product_images SET width = ?, height = ?, size_bytes = ?, updated_at = ? "
-                "WHERE id = ?",
-                (*size, now, image_id),
+                "UPDATE product_images SET path = ?, file_name = ?, width = ?, height = ?, "
+                "size_bytes = ?, updated_at = ? WHERE id = ?",
+                (str(image.path), image.path.name, *size, now, image_id),
             )
             continue
         cursor = conn.execute(

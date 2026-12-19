@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .errors import UserError
 from .images import ImageInfo, is_image, probe
+from .paths import canonical_folder, folder_key
 from .titles import read_title_file
 
 
@@ -53,8 +54,15 @@ def scan(root: Path, csv_titles: dict[str, str] | None = None) -> ScanResult:
         children = sorted(
             (p for p in root.iterdir() if p.is_dir()), key=lambda p: natural_key(p.name)
         )
+        seen: set[str] = set()
         for child in children:
-            _scan_style(child, csv_titles or {}, result)
+            folder = Path(canonical_folder(child))
+            key = folder_key(folder)
+            if key in seen:
+                result.warnings.append(f"{child.name}：指向已导入的同一目录，已跳过")
+                continue
+            seen.add(key)
+            _scan_style(folder, csv_titles or {}, result)
         if not result.folders:
             if any(is_image(p) for p in root.iterdir()):
                 raise UserError("这里直接放着图片。请选择上一级总目录，每个款式单独一个文件夹")
