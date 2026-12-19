@@ -14,13 +14,16 @@
 |---|---|---|
 | `app.info` / `app.openDataDir` | — | 版本和数据目录 / 打开数据目录 |
 | `events.list` | — | 最近 300 条操作记录 |
-| `products.import` | `path`、`titleCsv` | 按规范化后的目录匹配商品，CSV 可为空。返回 `created`、`updated` 和 `warnings`。有待核对款时另返回 `pending` 款数，不计入已更新 |
+| `products.import` | `path`、`titleCsv` | 按规范化后的目录匹配商品，CSV 可为空。仅新款套用默认主图，张数不足时使用第 1 张并附带提醒。返回 `created`、`updated` 和 `warnings`。有待核对款时另返回 `pending` 款数，不计入已更新 |
 | `products.list` | `query`、`status` | 搜索标题、文件夹、货号、状态文字。可用 `status=material_pending` 单独筛选待核对款 |
 | `products.counts` | — | 总款数、图片数、各状态数量、`reviewPending` 待核对款数和 `templateReady` |
-| `products.get` | `id` | 商品详情和图片 |
+| `products.get` | `id` | 商品详情和图片，`images[].sourcePosition` 是从 1 开始的文件名自然序号 |
 | `products.update` | `id`、`title`、`sku` | 保存标题和货号 |
 | `products.reorderImages` | `id`、`imageIds` | 必须包含该商品的全部图片 |
-| `products.setCovers` | `ids`、`position` | 批量首图，返回跳过的款式 |
+| `products.coverDefaults` | 无 | 返回 `enabled` 和 `position`，未设置时为关闭和第 1 张 |
+| `products.saveCoverDefaults` | `enabled` 布尔值、`position` 为 1 到 10 的整数 | 保存并返回本机设置，不改变商品 |
+| `products.applyCoverDefaults` | `ids`、`position` | 需开启且序号与保存值一致。按文件名顺序取图，返回处理款数 `updated` 和跳过的文件夹名数组 `skipped`。图数不足、不可排图时跳过 |
+| `products.setCovers` | `ids`、`position` | 按当前图片顺序设置批量首图，返回处理款数和跳过的款式 |
 | `materials.inspect` | `id` | 读取当前商品、源目录与版本记录，返回本次比对结果 |
 | `materials.thumbnail` | `id`、`token`、`name` | 复核后返回当前图片的 WebP 数据网址 |
 | `materials.accept` | `id`、`token` | 采纳本地素材，返回 `{version}` |
@@ -128,6 +131,6 @@
 
 新款通过网页先创建采集箱商品，保存箱号后再提交发布。已有采集箱商品仅在保存的站点列表恰好包含目标站点一项时，才通过开放接口提交。
 
-**验证边界**　0.9.1 未实发。历史演练脚本 `backend/tools/rehearse_publish.py` 会真实上传图片，创建和发布使用模拟回执，不属于离线测试。
+**验证边界**　0.10.0 未实发。历史演练脚本 `backend/tools/rehearse_publish.py` 会真实上传图片，创建和发布使用模拟回执，不属于离线测试。
 
 登录信息存在数据目录的 `miaoshou-session.bin`，用 DPAPI 加密。妙手的自动登录凭证每用一次就换新，浏览器关闭时可能来不及写盘，所以另存一份。

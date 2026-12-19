@@ -1,7 +1,7 @@
 {
   "name": "temu-lister",
   "private": true,
-  "version": "0.9.1",
+  "version": "0.10.0",
   "description": "上架台：Temu 半托批量上架桌面工具",
   "type": "module",
   "scripts": {

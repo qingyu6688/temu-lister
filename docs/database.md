@@ -43,6 +43,10 @@
 
 尝试结果 `accepted` 表示已受理，`rejected` 和 `unsent` 分别表示被拒绝和未发出，`unknown` 表示待核对。重启时将中断的尝试置为 `unknown`，对应任务置为 `publish_unknown`。已保存的采集箱 ID 保留，迟到回执不能覆盖已恢复的尝试。
 
+## 0.10.0 默认主图
+
+沿用迁移 0006。`settings` 的 `products.cover_defaults` 保存 JSON，例如 `{"enabled":true,"position":3}`。开关是布尔值，序号是 1 到 10 的整数。未设置或值无效时按关闭、第 1 张处理。关闭时保留上次选择的有效序号。应用后直接保存本款图片顺序，文件名序号按需计算，不增加字段。
+
 ## 0.9.0 素材版本
 
 迁移 `0006_material_reviews.sql` 新增商品图字段 `content_digest`。保存商品图的 SHA-256，旧库为空字符串，升级时不扫描商品目录、不补造历史。商品表新增 `material_pending`（默认 0）和 `material_csv_title`（默认空），分别保存重导待核对标记和当次 CSV 补缺标题。采纳时清除这两个字段。
