@@ -13,9 +13,10 @@ from tempfile import NamedTemporaryFile
 from textwrap import indent
 
 from .batch_work import CheckProgress, ordered_map
+from .cover_defaults import choose_new_cover, read_defaults
 from .database import Database, add_event, now_text
 from .errors import UserError
-from .importer import StyleFolder, scan
+from .importer import StyleFolder, natural_key, scan
 from .material_files import PENDING
 from .materials import defer_import, detached_paths, record_version
 from .paths import folder_key, input_folder
@@ -83,6 +84,7 @@ class ProductService:
         result = scan(root, csv_titles)
         created = updated = pending = 0
         with self._db.transaction() as conn:
+            defaults = read_defaults(self._db)
             existing = _match_folders(conn, result.folders)
             detached = detached_paths(conn) if existing else set()
             batch_id = conn.execute(
@@ -96,6 +98,8 @@ class ProductService:
                     pending += 1
                     result.warnings.append(f"{folder.path.name}：{PENDING}")
                     continue
+                if row is None and defaults["enabled"]:
+                    choose_new_cover(folder, defaults["position"], result.warnings)
                 if _save_folder(conn, folder, batch_id, row):
                     created += 1
                 else:
@@ -153,7 +157,12 @@ class ProductService:
         }
 
     def get(self, product_id: int) -> dict:
-        return next(self.iter_details([product_id]))
+        product = next(self.iter_details([product_id]))
+        # 序号独立于手动排序，单款和批量操作都以同一份文件名排序为准。
+        ordered = sorted(product["images"], key=lambda image: natural_key(image["fileName"]))
+        for position, image in enumerate(ordered, start=1):
+            image["sourcePosition"] = position
+        return product
 
     def iter_details(
         self, product_ids: list[int], progress: CheckProgress | None = None
@@ -248,22 +257,47 @@ class ProductService:
             _write_order(conn, image_ids)
         return self.get(product_id)
 
-    def set_covers(self, product_ids: list[int], position: int) -> dict:
-        """把每款的第 position 张（从 1 开始）设为首图；张数不够或已创建的跳过。"""
-        if position < 1:
+    def set_covers(
+        self, product_ids: list[int], position: int, *, by_filename: bool = False
+    ) -> dict:
+        """原操作按当前顺序，应用默认主图时按文件名顺序。"""
+        if type(position) is not int or position < 1:
             raise UserError("图片序号从 1 开始")
+        if (
+            not isinstance(product_ids, list)
+            or not product_ids
+            or any(type(i) is not int or not 0 < i < 2**63 for i in product_ids)
+            or len(set(product_ids)) != len(product_ids)
+        ):
+            raise UserError("请选择有效且不重复的商品")
         skipped = []
         with self._db.transaction() as conn:
+            if by_filename:
+                rule = read_defaults(self._db)
+                if not rule["enabled"] or position != rule["position"]:
+                    raise UserError("默认主图设置已变化，请重新确认")
             for product_id in product_ids:
                 product = self.get(product_id)
                 image_ids = [image["id"] for image in product["images"]]
                 if not product["canReorder"] or len(image_ids) < position:
                     skipped.append(product["folderName"])
                     continue
-                image_ids.insert(0, image_ids.pop(position - 1))
-                _write_order(conn, image_ids)
+                index = position - 1
+                if by_filename:
+                    index = next(
+                        i
+                        for i, image in enumerate(product["images"])
+                        if image["sourcePosition"] == position
+                    )
+                if index:
+                    image_ids.insert(0, image_ids.pop(index))
+                    _write_order(conn, image_ids)
             updated = len(product_ids) - len(skipped)
-            add_event(conn, f"批量把第 {position} 张设为首图：{updated} 款，跳过 {len(skipped)} 款")
+            order = "文件名" if by_filename else "当前"
+            add_event(
+                conn,
+                f"按{order}顺序把第 {position} 张设为首图：{updated} 款，跳过 {len(skipped)} 款",
+            )
         return {"updated": updated, "skipped": skipped}
 
     def delete(self, product_ids: list[int]) -> dict:

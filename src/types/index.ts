@@ -29,7 +29,14 @@ export interface ProductSummary {
   updatedAt: string;
 }
 
+export interface CoverDefaults {
+  enabled: boolean;
+  position: number;
+}
+
 export interface ImageItem {
+  /** 本款有效图片的文件名自然序号，通用图不参与。 */
+  sourcePosition?: number;
   id: number;
   path: string;
   fileName: string;

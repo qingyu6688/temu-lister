@@ -1,4 +1,5 @@
 import type {
+  CoverDefaults,
   ImportResult,
   PreviewItem,
   ProductCounts,
@@ -34,6 +35,14 @@ export const validateProducts = (ids: number[]) =>
 /** path 传空字符串时保存到数据目录的 exports。 */
 export const exportPreview = (ids: number[], path: string) =>
   call<{ path: string }>("products.exportPreview", { ids, path });
+
+export const getCoverDefaults = () => call<CoverDefaults>("products.coverDefaults");
+
+export const saveCoverDefaults = (rule: CoverDefaults) =>
+  call<CoverDefaults>("products.saveCoverDefaults", { ...rule });
+
+export const applyCoverDefaults = (ids: number[], position: number) =>
+  call<{ updated: number; skipped: string[] }>("products.applyCoverDefaults", { ids, position });
 
 export const setProductCovers = (ids: number[], position: number) =>
   call<{ updated: number; skipped: string[] }>("products.setCovers", { ids, position });

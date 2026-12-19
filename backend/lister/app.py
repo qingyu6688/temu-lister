@@ -12,6 +12,7 @@ from . import VERSION
 from .batch import BatchChecks, CheckJob
 from .browser import BrowserService
 from .connection import ClientFactory, ConnectionService
+from .cover_defaults import read_defaults, save_defaults
 from .database import Database
 from .direct_publish import DirectPublisher, MiaoshouPagePublisher
 from .errors import UserError
@@ -29,6 +30,7 @@ from .title_provider import TitleProvider
 
 EVENT_LIMIT = 300
 MATERIAL_METHODS = {
+    "products.applyCoverDefaults",
     "products.import",
     "materials.inspect",
     "materials.thumbnail",
@@ -47,6 +49,7 @@ EDIT_METHODS = {
     "template.save",
     "publish.start",
     "publish.plan",
+    "products.saveCoverDefaults",
     "products.update",
     "products.import",
     "products.delete",
@@ -176,6 +179,11 @@ class Application:
             "batch.start": self._batch.start,
             "batch.status": lambda p: self._batch.status(p.get("jobId")),
             "batch.cancel": lambda p: self._batch.status(p.get("jobId"), cancel=True),
+            "products.coverDefaults": lambda p: read_defaults(self._db),
+            "products.saveCoverDefaults": lambda p: save_defaults(self._db, p),
+            "products.applyCoverDefaults": lambda p: products.set_covers(
+                p.get("ids"), p.get("position"), by_filename=True
+            ),
             "products.import": lambda p: products.import_folder(p["path"], p.get("titleCsv", "")),
             "products.list": lambda p: products.search(p.get("query", ""), p.get("status", "")),
             "products.counts": lambda p: products.counts(),

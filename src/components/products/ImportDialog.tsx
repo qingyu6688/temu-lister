@@ -4,16 +4,20 @@ import { canPickFiles, pickCsv, pickFolder } from "@/api/system";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
 import { Field, TextInput } from "@/components/ui/Field";
+import { useCoverDefaults } from "@/stores/coverDefaults";
 import { useProductStore } from "@/stores/products";
 import { showError } from "@/stores/toast";
 import type { ImportResult } from "@/types";
 import { messageOf } from "@/utils/errors";
+
+import { CoverDefaultsControl } from "./CoverDefaultsControl";
 
 const FORM_ID = "import-form";
 
 /** 关闭后由父组件卸载，下次打开就是全新状态。 */
 export function ImportDialog({ onClose }: { onClose: () => void }) {
   const importFolder = useProductStore((state) => state.importFolder);
+  const { busy: savingRule, rule } = useCoverDefaults();
   const [path, setPath] = useState("");
   const [titleCsv, setTitleCsv] = useState("");
   const [busy, setBusy] = useState(false);
@@ -31,6 +35,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (busy || savingRule || !rule || !path.trim()) return;
     setBusy(true);
     setError("");
     try {
@@ -84,7 +89,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
             type="submit"
             form={FORM_ID}
             variant="primary"
-            disabled={busy || path.trim() === ""}
+            disabled={busy || savingRule || !rule || path.trim() === ""}
           >
             {busy ? "正在读取图片" : "开始导入"}
           </Button>
@@ -125,6 +130,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
             </div>
           )}
         </Field>
+        <CoverDefaultsControl disabled={busy} />
         {error && (
           <p role="alert" className="text-danger">
             {error}

@@ -7,6 +7,8 @@ import { useDragOrder } from "@/hooks/useDragOrder";
 import type { ImageItem } from "@/types";
 import { cn } from "@/utils/cn";
 
+import { CoverDefaultsControl } from "./CoverDefaultsControl";
+
 interface ImageStripProps {
   images: ImageItem[];
   locked: boolean;
@@ -147,6 +149,14 @@ export function ImageStrip({
                   ? "拖到大图设首图"
                   : "首图用于商品和 SKU"}
         </span>
+      </div>
+      <div className="mt-3 border-t border-line pt-3">
+        <CoverDefaultsControl
+          images={images}
+          onApply={
+            locked || reviewPending || reordering ? undefined : (from) => order.move(from, 0)
+          }
+        />
       </div>
     </div>
   );

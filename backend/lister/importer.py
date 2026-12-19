@@ -25,13 +25,14 @@ class ScanResult:
     warnings: list[str] = field(default_factory=list)
 
 
-def natural_key(name: str) -> list[tuple[int, int, str]]:
-    """让 2.jpg 排在 10.jpg 前面。"""
-    return [
+def natural_key(name: str) -> tuple[list[tuple[int, int, str]], str, str]:
+    """数字相同的 2.jpg 与 02.jpg 也要有固定次序，反复应用同一序号才不会换图。"""
+    parts = [
         (0, int(part), "") if part.isdecimal() else (1, 0, part)
         for part in re.split(r"(\d+)", name.lower())
         if part
     ]
+    return parts, name.lower(), name
 
 
 def read_images(folder: Path, *, fingerprint: bool = False) -> tuple[list[ImageInfo], list[str]]:
