@@ -1,7 +1,8 @@
-import { CaretDownIcon } from "@phosphor-icons/react";
+import { CaretDownIcon, SparkleIcon } from "@phosphor-icons/react";
 import { useState } from "react";
 
 import { clearThumbCache } from "@/api/images";
+import { planTitles } from "@/api/titleJobs";
 import { PublishDialog } from "@/components/publish/PublishDialog";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
@@ -17,13 +18,17 @@ import {
 import { usePublishStore } from "@/stores/publish";
 import { showError, showInfo } from "@/stores/toast";
 import type { PreviewItem, PublishPlan } from "@/types";
+import type { TitlePlan } from "@/types/titleJobs";
+import { titleRequestIds } from "@/utils/titleJobs";
 
 import { BatchProgress } from "./BatchProgress";
 import { CoverDialog } from "./CoverDialog";
 import { PreviewDialog } from "./PreviewDialog";
+import { TitleDialog } from "./TitleDialog";
 
 type OpenDialog =
   | { kind: "delete" | "cover"; ids: number[] }
+  | { kind: "titles"; plan: TitlePlan; batch: BatchItem[]; ids: number[] }
   | { kind: "preview"; report: PreviewItem[] }
   | { kind: "publish"; plan: PublishPlan };
 
@@ -97,6 +102,15 @@ export function SelectionBar() {
     setDialog({ kind, ids });
   };
 
+  const prepareTitles = async (): Promise<void> => {
+    if (!checkBatch(selected)) return;
+    const plan = await planTitles(ids);
+    if (!checkBatch(selected)) return;
+    const requestIds = titleRequestIds(plan, selected);
+    clearThumbCache();
+    setDialog({ kind: "titles", plan, ids: requestIds, batch: selected });
+  };
+
   const confirmDelete = (snapshot: number[]) =>
     run(async () => {
       const issue = getSelectionIssue(snapshot);
@@ -144,6 +158,10 @@ export function SelectionBar() {
               <span className="text-danger">删除选中商品</span>
             </MenuItem>
           </Menu>
+          <Button disabled={blocked || !!queueError} onClick={() => void run(prepareTitles)}>
+            <SparkleIcon size={15} className="text-accent" />
+            AI 补标题
+          </Button>
           <Button disabled={blocked} onClick={() => void review("preview")}>
             校验并预览
           </Button>
@@ -183,6 +201,9 @@ export function SelectionBar() {
         />
       )}
       {dialog?.kind === "cover" && <CoverDialog ids={dialog.ids} onClose={close} />}
+      {dialog?.kind === "titles" && (
+        <TitleDialog plan={dialog.plan} batch={dialog.batch} ids={dialog.ids} onClose={close} />
+      )}
       <Dialog
         open={dialog?.kind === "delete"}
         onClose={() => !busy && close()}
