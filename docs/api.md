@@ -21,6 +21,8 @@
 | `products.update` | `id`、`title`、`sku` | 保存标题和货号 |
 | `products.reorderImages` | `id`、`imageIds` | 必须包含该商品的全部图片 |
 | `products.setCovers` | `ids`、`position` | 批量首图，返回跳过的款式 |
+| `batch.start` | `kind`、`ids`、可选 `path` | 启动本地批量校验，返回初始进度 |
+| `batch.status` / `batch.cancel` | `jobId` | 查询或请求取消，返回当前进度 |
 | `products.validate` | `ids` | 返回预览数据和 `issues`，无采集箱 ID 的款式重读本地商品图和启用的轮播通用图 |
 | `products.exportPreview` | `ids`、`path` | 重新校验并导出含图片路径与问题的 JSON。路径为空时写到数据目录 `exports` |
 | `products.delete` / `products.openFolder` | `ids` / `id` | 删除记录 / 打开源文件夹 |
@@ -41,6 +43,16 @@
 | `publish.tasks` / `publish.export` | 无 / `path` | 返回全部任务及 `canRelease` 等字段 / 导出全部任务 CSV |
 | `publish.release` | `id` | 以本地任务编号申请人工解锁，成功后标记为发布失败，不会自动重发 |
 | `publish.openEditor` | `id` | 在专用浏览器打开妙手编辑页，只允许妙手域名 |
+
+### 批量校验
+
+`kind` 可取 `preview`、`plan` 或 `export`。编号列表不能为空，须为不重复的正整数。仅导出可传非空路径，扩展名须为 `.json`。同一进程只保留最近一项，旧编号失效。原同步方法继续可用。
+
+- 三个接口都返回 `jobId`、`kind`、`state`、`phase`、`total`、`done`、`issues`、`error` 和 `result`。计数单位为款，一款有多个问题也只计一次。
+- `state` 从 `running` 进入 `completed` 或 `failed`。接受取消后先到 `cancelling`，待当前工作停止后到 `cancelled`。重复取消不会启动新任务。失败提示见 `error`。
+- `phase` 依次为 `checking`、`finishing`，导出最终替换文件时进入 `writing`。此时取消已来不及，按实际结果显示。即使进度达到总数，也须等到终态。
+- 仅 `completed` 具备结果。预览和计划分别沿用 `products.validate` 和 `publish.plan` 的结构，导出返回 `{path}`。其他状态的 `result` 为 `null`。通信中断后只能重查状态，不能自动重发启动命令。
+- `batch.cancel` 仅适用于本地工作。确认提交后若后端在复核期间收到 `publish.stop`，复核后不启动队列。队列运行时仍需等待在途请求结束。
 
 ### 1.1 确认与提交
 
@@ -77,6 +89,6 @@
 
 新款通过网页先创建采集箱商品，保存箱号后再提交发布。已有采集箱商品仅在保存的站点列表恰好包含目标站点一项时，才通过开放接口提交。
 
-**验证边界**　0.5.0 未实发。历史演练脚本 `backend/tools/rehearse_publish.py` 会真实上传图片，创建和发布使用模拟回执，不属于离线测试。
+**验证边界**　0.6.0 未实发。历史演练脚本 `backend/tools/rehearse_publish.py` 会真实上传图片，创建和发布使用模拟回执，不属于离线测试。
 
 登录信息存在数据目录的 `miaoshou-session.bin`，用 DPAPI 加密。妙手的自动登录凭证每用一次就换新，浏览器关闭时可能来不及写盘，所以另存一份。

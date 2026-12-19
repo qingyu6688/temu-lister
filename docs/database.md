@@ -38,6 +38,10 @@
 
 尝试结果 `accepted` 表示已受理，`rejected` 和 `unsent` 分别表示被拒绝和未发出，`unknown` 表示待核对。重启时将中断的尝试置为 `unknown`，对应任务置为 `publish_unknown`。已保存的采集箱 ID 保留，迟到回执不能覆盖已恢复的尝试。
 
+## 0.6.0 批量校验
+
+沿用 0004。校验进度、取消标记和最近一次结果只在进程内保存。退出后需重新校验，预览、导出和准备确认页均不写入发布任务。旧库未完成的迁移仍在启动时补齐。
+
 ## 0.5.0 迁移
 
 按文件名顺序执行迁移，每个文件一个事务。[0004_publish_safety.sql](../migrations/0004_publish_safety.sql) 增加旧回执表及可空整数列 `publish_tasks.unmatched_attempt_id`。
