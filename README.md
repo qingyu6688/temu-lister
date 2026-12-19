@@ -4,6 +4,12 @@
 
 **只想整理商品时，使用「校验并预览」即可。** 导入、排图和本地校验都可以离线进行。确认发布后，程序会向妙手提交真实请求。新款可能先生成采集箱记录，遇到超时请先回查，避免重复提交。
 
+## Windows 版 0.5.0
+
+[下载 x64 安装包和校验文件](https://github.com/qingyu6688/temu-lister/releases/tag/v0.5.0) · [问题清单与优化计划](docs/问题清单与优化计划.md) · [更新日志](docs/changelog.md)
+
+升级前先退出程序，备份 %LOCALAPPDATA%\TemuLister\data，再安装到原目录。首次启动会自动升级本地数据库。程序不会自动提交商品。当前版本以离线测试和模拟回执验证，尚未完成真实店铺端到端发布验收。
+
 ## 从一批商品开始
 
 将每款商品放入单独的文件夹。导入时选择上层的「本月新款」目录。
@@ -64,4 +70,8 @@ npm run bundle
 
 ## 项目文档
 
-[需求与验证范围](docs/requirements.md) · [系统设计](docs/design.md) · [接口说明](docs/api.md) · [测试记录](docs/test.md) · [开发与打包](docs/deploy.md) · [更新日志](docs/changelog.md)
+[用户使用手册](docs/用户使用手册.md) · [需求与验证范围](docs/requirements.md) · [系统设计](docs/design.md) · [详细设计](docs/详细设计说明书.md) · [数据库](docs/database.md) · [接口说明](docs/api.md) · [测试记录](docs/test.md) · [开发与打包](docs/deploy.md) · [更新日志](docs/changelog.md)
+
+## 许可证
+
+本项目使用 [MIT 许可证](LICENSE)。本工具由社区独立开发，使用妙手服务需自行配置账号和店铺授权。

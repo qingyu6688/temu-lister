@@ -40,3 +40,20 @@ uv run --directory backend pytest
 uv run --directory backend ruff check .
 cargo clippy --manifest-path src-tauri/Cargo.toml
 ```
+
+## 5. 版本升级与回退
+
+1. 核对[发布页](https://github.com/qingyu6688/temu-lister/releases)的版本和安装包名。在下载目录执行下方命令，确认输出与同版本 SHA256SUMS.txt 一致。
+2. 先完成队列并退出上架台。备份整个安装目录和数据目录，包含数据库的 WAL、SHM 文件及本机账号配置。备份仅在本机保存。
+3. 将新版安装到原位置。首次启动后端时自动执行尚未登记的迁移。0.5.0 新增 0004，原商品、图片顺序和任务保留。打开「任务记录」和「商品」核对历史记录。遇到待核对状态先查明结果。
+4. 回退前先退出程序，另存升级后的完整数据。核对此后新增的任务及远端结果，再恢复原版本及配套数据。不要混用两个时期的数据库和日志文件，也不要用旧记录重新发布结果不明的商品。
+
+从下载目录使用 PowerShell 核对 0.5.0 安装包。
+
+~~~powershell
+Get-FileHash -Algorithm SHA256 -LiteralPath .\TemuLister_0.5.0_x64-setup.exe
+~~~
+
+## 6. 维护版本
+
+在项目根目录同步修改前端、Tauri、Cargo、Python 的项目版本和各自锁文件，并在更新日志顶部记录变更。测试中的 test_versions.py 会检查这些位置。全量验证通过后再创建对应的 Git 标签。源码、安装包和校验值应指向同一版本。
