@@ -16,6 +16,8 @@ from .batch_work import CheckProgress, ordered_map
 from .database import Database, add_event, now_text
 from .errors import UserError
 from .importer import StyleFolder, scan
+from .material_files import PENDING
+from .materials import defer_import, detached_paths, record_version
 from .paths import folder_key, input_folder
 from .settings import read_setting
 from .title_assets import Cover, create_title, inspect_cover
@@ -44,6 +46,7 @@ SELECT p.*,
        (SELECT COUNT(*) FROM product_images i WHERE i.product_id = p.id) AS image_count,
        (SELECT i.id FROM product_images i WHERE i.product_id = p.id
         ORDER BY i.position LIMIT 1) AS cover_image_id,
+       (SELECT MAX(v.id) FROM material_versions v WHERE v.product_id = p.id) AS material_revision,
        ({_CAROUSEL_COUNT}) AS carousel_extra
 FROM products p
 """
@@ -78,16 +81,22 @@ class ProductService:
         csv_titles = read_title_csv(Path(csv_path)) if csv_path else {}
         root = input_folder(path)
         result = scan(root, csv_titles)
-        created = updated = 0
+        created = updated = pending = 0
         with self._db.transaction() as conn:
             existing = _match_folders(conn, result.folders)
+            detached = detached_paths(conn) if existing else set()
             batch_id = conn.execute(
                 "INSERT INTO import_batches (source_root, created_count, updated_count, "
                 "created_at) VALUES (?, 0, 0, ?)",
                 (str(root), now_text()),
             ).lastrowid
             for folder in result.folders:
-                if _save_folder(conn, folder, batch_id, existing.get(folder.path)):
+                row = existing.get(folder.path)
+                if row is not None and defer_import(conn, row, folder, detached):
+                    pending += 1
+                    result.warnings.append(f"{folder.path.name}：{PENDING}")
+                    continue
+                if _save_folder(conn, folder, batch_id, row):
                     created += 1
                 else:
                     updated += 1
@@ -98,10 +107,13 @@ class ProductService:
             add_event(conn, f"导入 {path}：新增 {created} 款，更新 {updated} 款")
             for warning in result.warnings:
                 add_event(conn, warning, level="warning")
-        return {"created": created, "updated": updated, "warnings": result.warnings}
+        report = {"created": created, "updated": updated, "warnings": result.warnings}
+        if pending:
+            report["pending"] = pending
+        return report
 
     def search(self, query: str = "", status: str = "") -> list[dict]:
-        if status and status not in STATUS_LABELS:
+        if status and status != "material_pending" and status not in STATUS_LABELS:
             raise UserError("未知的商品状态")
         clauses, params = [], []
         if query.strip():
@@ -110,14 +122,17 @@ class ProductService:
             labels = dict(STATUS_LABELS)
             if read_setting(self._db, "publish.template"):
                 labels["pending_config"] = "待发布"
+            material_match = "OR p.material_pending = 1" if text in "素材待核对" else ""
             matched = [status for status, label in labels.items() if text in label]
             marks = ", ".join("?" * len(matched))
             clauses.append(
                 "(instr(lower(p.title || ' ' || p.folder_name || ' ' || p.sku), ?) > 0 "
-                f"OR p.status IN ({marks}))"
+                f"OR p.status IN ({marks}) {material_match})"
             )
             params.extend([text, *matched])
-        if status:
+        if status == "material_pending":
+            clauses.append("p.material_pending=1")
+        elif status:
             clauses.append("p.status = ?")
             params.append(status)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
@@ -129,6 +144,9 @@ class ProductService:
         by_status = {row["status"]: row["n"] for row in rows}
         return {
             "total": sum(by_status.values()),
+            "reviewPending": self._db.query(
+                "SELECT COUNT(*) FROM products WHERE material_pending=1"
+            )[0][0],
             "templateReady": bool(read_setting(self._db, "publish.template")),
             "images": self._db.query("SELECT COUNT(*) AS n FROM product_images")[0]["n"],
             "byStatus": {status: by_status.get(status, 0) for status in STATUS_LABELS},
@@ -164,6 +182,7 @@ class ProductService:
                     raise UserError("商品不存在，可能已被删除")
                 yield {
                     **_to_summary(row),
+                    "materialRevision": row["material_revision"],
                     "folderPath": row["folder_path"],
                     "titleSource": row["title_source"],
                     "images": [to_image(image) for image in images[product_id]],
@@ -189,6 +208,18 @@ class ProductService:
         except sqlite3.IntegrityError as exc:
             raise UserError(f"货号 {sku} 已被其他商品使用") from exc
         return self.get(product_id)
+
+    def accept_materials(
+        self, conn: sqlite3.Connection, key: int, folder: StyleFolder, title: str
+    ) -> None:
+        conn.execute(
+            "UPDATE products SET "
+            "title_source=CASE WHEN title<>? THEN 'file' ELSE title_source END, "
+            "title=?, material_pending=0, material_csv_title='', updated_at=? WHERE id=?",
+            (title, title, now_text(), key),
+        )
+        _sync_images(conn, key, folder)
+        _refresh_status(conn, key)
 
     def apply_title(self, cover: Cover, title: str) -> None:
         """仅补确认过的空标题。独占创建文件失败时，回滚该款数据库变更。"""
@@ -349,7 +380,10 @@ def _match_folders(conn: sqlite3.Connection, folders: list[StyleFolder]) -> dict
     """旧库可能用不同路径记录同一目录，不能随意覆盖其中一款的货号和发布记录。"""
     incoming = {folder_key(folder.path): folder.path for folder in folders}
     existing: dict[Path, sqlite3.Row] = {}
-    for row in conn.execute("SELECT id, folder_path, title_source FROM products"):
+    for row in conn.execute(
+        "SELECT p.*, EXISTS(SELECT 1 FROM publish_tasks WHERE product_id=p.id) AS has_task "
+        "FROM products p"
+    ):
         path = incoming.get(folder_key(row["folder_path"]))
         if path is None:
             continue
@@ -384,6 +418,8 @@ def _save_folder(
         (batch_id, str(folder.path), folder.path.name, product_id),
     )
     _sync_images(conn, product_id, folder)
+    if row is None:
+        record_version(conn, product_id, folder.path, f"导入 {len(folder.images)} 张图片")
     _refresh_status(conn, product_id)
     return row is None
 
@@ -419,18 +455,19 @@ def _sync_images(conn: sqlite3.Connection, product_id: int, folder: StyleFolder)
             conn.execute("DELETE FROM product_images WHERE id = ?", (image_id,))
     order = [image_id for path, image_id in existing.items() if path in on_disk]
     for image in folder.images:
-        size = (image.width, image.height, image.size_bytes)
+        size = (image.width, image.height, image.size_bytes, image.digest)
         image_id = existing.get(image.path.name.lower())
         if image_id is not None:
             conn.execute(
                 "UPDATE product_images SET path = ?, file_name = ?, width = ?, height = ?, "
-                "size_bytes = ?, updated_at = ? WHERE id = ?",
+                "size_bytes = ?, content_digest = ?, updated_at = ? WHERE id = ?",
                 (str(image.path), image.path.name, *size, now, image_id),
             )
             continue
         cursor = conn.execute(
             "INSERT INTO product_images (product_id, path, file_name, position, width, height, "
-            "size_bytes, created_at, updated_at) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?)",
+            "size_bytes, content_digest, created_at, updated_at) "
+            "VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?)",
             (product_id, str(image.path), image.path.name, *size, now, now),
         )
         order.append(cursor.lastrowid)
@@ -453,7 +490,8 @@ def _refresh_status(conn: sqlite3.Connection, product_id: int) -> None:
 
 
 def _issues_of(row: sqlite3.Row) -> list[str]:
-    return find_issues(row["title"], row["sku"], row["image_count"], row["carousel_extra"])
+    issues = find_issues(row["title"], row["sku"], row["image_count"], row["carousel_extra"])
+    return [PENDING, *issues] if row["material_pending"] else issues
 
 
 def _to_summary(row: sqlite3.Row) -> dict:
@@ -466,7 +504,10 @@ def _to_summary(row: sqlite3.Row) -> dict:
         "collectBoxId": row["collect_box_id"],
         "imageCount": row["image_count"],
         "coverImageId": row["cover_image_id"],
-        "canReorder": not row["collect_box_id"] and row["status"] in PREPARING_STATUSES,
+        "reviewPending": bool(row["material_pending"]),
+        "canReorder": not row["material_pending"]
+        and not row["collect_box_id"]
+        and row["status"] in PREPARING_STATUSES,
         "issues": _issues_of(row),
         "updatedAt": row["updated_at"],
     }
@@ -480,4 +521,5 @@ def to_image(row: sqlite3.Row) -> dict:
         "width": row["width"],
         "height": row["height"],
         "sizeBytes": row["size_bytes"],
+        "digest": row["content_digest"] if "content_digest" in row.keys() else "",
     }

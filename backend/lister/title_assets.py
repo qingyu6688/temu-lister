@@ -55,6 +55,8 @@ def _checked_folder(folder: Path) -> None:
 
 def inspect_cover(product: dict, expected: Cover | None = None) -> tuple[Cover, bytes]:
     """计划、发送和保存各核对一次，时间戳与文件名相同也要比较内容。"""
+    if product.get("reviewPending"):
+        raise UserError("请先核对素材，再补英文标题")
     if product["title"].strip():
         raise UserError("已有标题，保留原文")
     if product["collectBoxId"] or product["status"] not in PREPARING_STATUSES:
@@ -82,6 +84,8 @@ def inspect_cover(product: dict, expected: Cover | None = None) -> tuple[Cover, 
     cover = Cover(product["id"], folder, first["id"], path, hashlib.sha256(content).hexdigest())
     if expected is not None and cover != expected:
         raise UserError(CHANGED)
+    if first.get("digest") and cover.digest != first["digest"]:
+        raise UserError("首图内容已变化，请先核对素材")
     return cover, content
 
 

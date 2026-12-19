@@ -16,6 +16,7 @@ from .database import Database
 from .direct_publish import DirectPublisher, MiaoshouPagePublisher
 from .errors import UserError
 from .images import thumbnail_data_url
+from .materials import MaterialService
 from .miaoshou import MiaoshouClient
 from .products import ProductService
 from .publish_batches import resume_id
@@ -27,7 +28,14 @@ from .title_jobs import TitleJobs
 from .title_provider import TitleProvider
 
 EVENT_LIMIT = 300
+MATERIAL_METHODS = {
+    "products.import",
+    "materials.inspect",
+    "materials.thumbnail",
+    "materials.accept",
+}
 EDIT_METHODS = {
+    *MATERIAL_METHODS,
     "titles.plan",
     "titles.cover",
     "titles.start",
@@ -64,6 +72,7 @@ class Application:
         self._edit_lock = threading.RLock()
         self._db = Database(data_dir)
         self._products = ProductService(self._db)
+        self._materials = MaterialService(self._db, self._products)
         self._shared = SharedImageService(self._db, self._products)
         self._connection = ConnectionService(self._db, make_client)
         self._browser = BrowserService(data_dir / "browser")
@@ -100,7 +109,11 @@ class Application:
                 self._check_edit(method)
                 with self._edit_lock:
                     self._check_edit(method)
-                    result = handler(params)
+                    if method in MATERIAL_METHODS:
+                        with self._publish.exclusive():
+                            result = handler(params)
+                    else:
+                        result = handler(params)
             else:
                 result = handler(params)
             return {"id": request_id, "ok": True, "result": result}
@@ -148,6 +161,9 @@ class Application:
             "app.info": lambda p: {"version": VERSION, "dataDir": str(self._db.data_dir)},
             "app.openDataDir": lambda p: os.startfile(self._db.data_dir),
             "events.list": lambda p: self._events(),
+            "materials.inspect": self._materials.inspect,
+            "materials.thumbnail": self._materials.thumbnail,
+            "materials.accept": self._materials.accept,
             "titles.settings": lambda p: self._provider.get(),
             "titles.save": self._titles.configure,
             "titles.models": lambda p: self._provider.models(),

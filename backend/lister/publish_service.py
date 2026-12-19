@@ -17,6 +17,7 @@ from .connection import ConnectionService
 from .database import Database, now_text
 from .direct_publish import DirectPublisher, DirectRequest
 from .errors import RejectedError, UnknownOutcomeError, UnsentError, UserError
+from .material_files import PENDING
 from .products import ProductService, preview_item
 from .publish_batches import CHANGED, PublishBatches
 from .publish_queue import SUBMIT_INTERVAL_SECONDS, PublishQueue
@@ -138,6 +139,8 @@ class PublishService:
             product, common, locked = row
             original = product["collectBoxId"]
             blockers = [locked] if locked else []
+            if original and product["reviewPending"]:
+                blockers.append(PENDING)
             if not original:
                 image_issues = find_direct_image_issues(product["images"], carousel_extra, progress)
                 blockers.extend([*product["issues"], *image_issues, *common])

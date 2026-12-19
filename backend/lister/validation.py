@@ -1,5 +1,6 @@
 """商品状态和本地校验规则。"""
 
+import hashlib
 import re
 from pathlib import Path
 
@@ -70,6 +71,7 @@ def find_live_image_issues(
     """只在预览和发布时读取磁盘，避免列表加载时重复解码所有款式的图片。"""
     issues: list[str] = []
     missing: list[str] = []
+    changed: list[str] = []
     images = []
     for entry in entries:
         if progress is not None:
@@ -77,6 +79,10 @@ def find_live_image_issues(
         path = Path(entry["path"])
         try:
             size = path.stat().st_size
+            if entry.get("digest") and size <= DIRECT_MAX_BYTES:
+                with path.open("rb") as stream:
+                    if hashlib.file_digest(stream, "sha256").hexdigest() != entry["digest"]:
+                        changed.append(path.name)
             with Image.open(path) as image:
                 # 仅打开文件头无法识别数据被截断的图片。已超限的文件无需解码。
                 if size <= DIRECT_MAX_BYTES and image.format in DIRECT_FORMATS:
@@ -96,7 +102,10 @@ def find_live_image_issues(
             issues.append(f"{kind}无法读取：{path.name}")
     if missing:
         issues.insert(0, f"{len(missing)} 张{kind}找不到：{'、'.join(missing[:3])}")
-    return [*issues, *image_rule_issues(images, kind)]
+    issues.extend(image_rule_issues(images, kind))
+    if changed and not issues:
+        issues.append(f"图片内容已改变，请先核对素材：{'、'.join(changed[:3])}")
+    return issues
 
 
 def _invalid_format(image: dict) -> bool:

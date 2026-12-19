@@ -25,19 +25,27 @@ class ImageInfo:
     width: int
     height: int
     size_bytes: int
+    digest: str = ""
 
 
 def is_image(path: Path) -> bool:
     return path.suffix.lower() in IMAGE_SUFFIXES and path.is_file()
 
 
-def probe(path: Path) -> ImageInfo:
+def probe(path: Path, *, fingerprint: bool = False, decode: bool = False) -> ImageInfo:
     """读取尺寸；文件损坏时抛 UserError。"""
     try:
-        with Image.open(path) as image:
-            width, height = image.size
-        return ImageInfo(path, width, height, path.stat().st_size)
-    except (OSError, SyntaxError, Image.DecompressionBombError) as exc:
+        with path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest() if fingerprint else ""
+            stream.seek(0, 2)
+            size = stream.tell()
+            stream.seek(0)
+            with Image.open(stream) as image:
+                width, height = image.size
+                if decode:
+                    image.load()
+        return ImageInfo(path, width, height, size, digest)
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as exc:
         raise UserError(f"无法读取图片 {path.name}") from exc
 
 
@@ -57,7 +65,7 @@ def thumbnail_data_url(source: Path, cache_dir: Path, size: str) -> str:
                 _cache_thumbnail(cached, content)
     except FileNotFoundError as exc:
         raise UserError(f"图片已被移动或删除：{source.name}") from exc
-    except (OSError, SyntaxError, Image.DecompressionBombError) as exc:
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as exc:
         raise UserError(f"无法读取图片 {source.name}") from exc
     return "data:image/webp;base64," + base64.b64encode(content).decode("ascii")
 

@@ -636,6 +636,10 @@ def test_direct_publish_enforces_miaoshou_image_rules(ready, tmp_path):
     Image.new("RGB", (800, 600)).save(folder / "2.jpg")
     ready("products.import", path=str(tmp_path / "款式"))
     product_id = products(ready)["A"]["id"]
+    # 同名换图需核对后才生效。采纳不能绕过原有的平台尺寸和张数校验。
+    assert ready("products.get", id=product_id)["reviewPending"]
+    review = ready("materials.inspect", id=product_id)
+    ready("materials.accept", id=product_id, token=review["token"])
     blockers = ready("publish.plan", ids=[product_id])["items"][0]["blockers"]
     assert blockers == [
         "轮播图只有 2 张，至少 3 张",

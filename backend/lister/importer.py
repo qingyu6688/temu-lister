@@ -15,6 +15,8 @@ class StyleFolder:
     path: Path
     title: str
     images: list[ImageInfo]
+    csv_title: str = ""
+    incomplete: bool = False
 
 
 @dataclass
@@ -32,14 +34,14 @@ def natural_key(name: str) -> list[tuple[int, int, str]]:
     ]
 
 
-def read_images(folder: Path) -> tuple[list[ImageInfo], list[str]]:
+def read_images(folder: Path, *, fingerprint: bool = False) -> tuple[list[ImageInfo], list[str]]:
     """按自然顺序读取文件夹里的图片，损坏的跳过并给出提示。"""
     images: list[ImageInfo] = []
     warnings: list[str] = []
     files = sorted((p for p in folder.iterdir() if is_image(p)), key=lambda p: natural_key(p.name))
     for file in files:
         try:
-            images.append(probe(file))
+            images.append(probe(file, fingerprint=fingerprint))
         except UserError as exc:
             warnings.append(f"{folder.name}：{exc}，已跳过")
     return images, warnings
@@ -73,16 +75,17 @@ def scan(root: Path, csv_titles: dict[str, str] | None = None) -> ScanResult:
 
 
 def _scan_style(folder: Path, csv_titles: dict[str, str], result: ScanResult) -> None:
-    images, warnings = read_images(folder)
+    images, warnings = read_images(folder, fingerprint=True)
     result.warnings.extend(warnings)
     if not images:
         result.warnings.append(f"{folder.name}：没有可用图片，已跳过")
         return
     title = ""
+    incomplete = bool(warnings)
     try:
         title = read_title_file(folder)
     except UserError as exc:
+        incomplete = True
         result.warnings.append(str(exc))
-    result.folders.append(
-        StyleFolder(folder, title or csv_titles.get(folder.name.lower(), ""), images)
-    )
+    fallback = "" if title else csv_titles.get(folder.name.lower(), "")
+    result.folders.append(StyleFolder(folder, title or fallback, images, fallback, incomplete))

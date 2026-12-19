@@ -40,6 +40,8 @@ def plan_snapshot(
         path = Path(image["path"])
         if path not in digests:
             digests[path] = hashlib.sha256(_read_picture(path)).hexdigest()
+        if image.get("digest") and image["digest"] != digests[path]:
+            raise UnsentError(f"图片 {path.name} 已改变，请先核对素材")
         return image["id"], str(path), digests[path]
 
     rows: list[tuple] = []
@@ -47,13 +49,15 @@ def plan_snapshot(
     for product in products:
         if progress:
             progress.checkpoint()
+        # 采纳新版本后，旧的确认页即使沿用同一采集箱也须重新核对。
+        revision = product.get("materialRevision")
         box = product["collectBoxId"]
         if box:
-            rows.append((product["id"], box))
+            rows.append((product["id"], revision, box))
             continue
         include_shared = True
         images = [picture(image) for image in product["images"]]
-        rows.append((product["id"], product["title"], product["sku"], images))
+        rows.append((product["id"], revision, product["title"], product["sku"], images))
     extras = []
     if include_shared and shared["enabled"]:
         extras = [picture(image) for image in shared["images"]]
