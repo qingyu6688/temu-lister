@@ -18,6 +18,7 @@ from .errors import UserError
 from .importer import StyleFolder, scan
 from .paths import folder_key, input_folder
 from .settings import read_setting
+from .title_assets import Cover, create_title, inspect_cover
 from .titles import normalize, read_title_csv
 from .validation import (
     PREPARING_STATUSES,
@@ -188,6 +189,23 @@ class ProductService:
         except sqlite3.IntegrityError as exc:
             raise UserError(f"货号 {sku} 已被其他商品使用") from exc
         return self.get(product_id)
+
+    def apply_title(self, cover: Cover, title: str) -> None:
+        """仅补确认过的空标题。独占创建文件失败时，回滚该款数据库变更。"""
+        product_id = cover.product_id
+        with self._db.transaction() as conn:
+            inspect_cover(self.get(product_id), cover)
+            saved = conn.execute(
+                "UPDATE products SET title = ?, title_source = 'file', updated_at = ? "
+                "WHERE id = ? AND title = ''",
+                (title, now_text(), product_id),
+            )
+            if not saved.rowcount:
+                raise UserError("本款已有标题，保留原文")
+            _refresh_status(conn, product_id)
+            add_event(conn, "审核后补入英文标题并创建 title.txt", product_id)
+            # 先写库内事务再创建文件。进程若在最终提交前退出，可由重导文件恢复。
+            create_title(cover.folder, title)
 
     def reorder_images(self, product_id: int, image_ids: list[int]) -> dict:
         product = self.get(product_id)

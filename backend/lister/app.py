@@ -6,6 +6,8 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 
+import httpx
+
 from . import VERSION
 from .batch import BatchChecks, CheckJob
 from .browser import BrowserService
@@ -21,9 +23,16 @@ from .publish_queue import SUBMIT_INTERVAL_SECONDS
 from .publish_service import PublishService
 from .publish_template import PublishTemplateService
 from .shared_images import SharedImageService
+from .title_jobs import TitleJobs
+from .title_provider import TitleProvider
 
 EVENT_LIMIT = 300
 EDIT_METHODS = {
+    "titles.plan",
+    "titles.cover",
+    "titles.start",
+    "titles.apply",
+    "titles.save",
     "connection.save",
     "connection.test",
     "batch.start",
@@ -50,6 +59,7 @@ class Application:
         make_client: ClientFactory = MiaoshouClient,
         direct: DirectPublisher | None = None,
         submit_interval: float = SUBMIT_INTERVAL_SECONDS,
+        title_transport: httpx.BaseTransport | None = None,
     ) -> None:
         self._edit_lock = threading.RLock()
         self._db = Database(data_dir)
@@ -70,6 +80,8 @@ class Application:
             submit_interval,
         )
         self._batch = BatchChecks(self._run_check)
+        self._provider = TitleProvider(self._db, title_transport)
+        self._titles = TitleJobs(self._products, self._provider, self._publish)
         self._methods = self._register()
 
     def handle(self, request: dict) -> dict:
@@ -99,6 +111,7 @@ class Application:
             return {"id": request_id, "ok": False, "error": "操作失败，详情见数据目录里的日志"}
 
     def close(self) -> None:
+        self._titles.close()
         self._batch.close()
         self._publish.close()
         self._browser.close()
@@ -106,6 +119,8 @@ class Application:
 
     def _check_edit(self, method: str) -> None:
         # 取得编辑锁前先快速拒绝，拿到锁后再查一次，防止排队期间启动校验。
+        if self._titles.active():
+            raise UserError("正在生成英文标题，请先等任务结束或取消")
         if self._batch.active():
             raise UserError("正在批量校验，请先等它完成或取消")
         if method == "products.delete" and self._publish.queue_state()["running"]:
@@ -133,6 +148,15 @@ class Application:
             "app.info": lambda p: {"version": VERSION, "dataDir": str(self._db.data_dir)},
             "app.openDataDir": lambda p: os.startfile(self._db.data_dir),
             "events.list": lambda p: self._events(),
+            "titles.settings": lambda p: self._provider.get(),
+            "titles.save": self._titles.configure,
+            "titles.models": lambda p: self._provider.models(),
+            "titles.plan": self._titles.plan,
+            "titles.cover": self._titles.cover,
+            "titles.start": self._titles.start,
+            "titles.status": self._titles.status,
+            "titles.cancel": lambda p: self._titles.status(p, cancel=True),
+            "titles.apply": self._titles.apply,
             "batch.start": self._batch.start,
             "batch.status": lambda p: self._batch.status(p.get("jobId")),
             "batch.cancel": lambda p: self._batch.status(p.get("jobId"), cancel=True),
