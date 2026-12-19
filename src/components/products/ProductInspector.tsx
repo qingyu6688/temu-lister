@@ -15,7 +15,7 @@ export function ProductInspector({ detail }: { detail: ProductDetail }) {
   return (
     <aside
       aria-label="商品详情"
-      className="glass flex min-h-0 animate-pop flex-col overflow-hidden rounded-3xl"
+      className="panel flex min-h-0 animate-pop flex-col overflow-hidden rounded-xl"
     >
       {/* 换商品时重置图片选择等局部状态；外框不重建，避免每次都重新淡入 */}
       <Editor key={detail.id} detail={detail} />
@@ -24,7 +24,8 @@ export function ProductInspector({ detail }: { detail: ProductDetail }) {
 }
 
 function Editor({ detail }: { detail: ProductDetail }) {
-  const { drafts, savingIds, setDraft, discardDraft, save, reorder, close } = useProductStore();
+  const { drafts, savingIds, reorderingIds, setDraft, discardDraft, save, reorder, close } =
+    useProductStore();
   const saving = savingIds.includes(detail.id);
 
   const saved = { title: detail.title, sku: detail.sku };
@@ -45,7 +46,7 @@ function Editor({ detail }: { detail: ProductDetail }) {
 
   return (
     <>
-      <header className="flex h-13 shrink-0 items-center gap-1 pr-2 pl-4">
+      <header className="flex h-12 shrink-0 items-center gap-1 pr-2 pl-4">
         <h2
           className="mr-auto min-w-0 truncate text-[15px] font-semibold text-ink"
           title={detail.folderPath}
@@ -66,9 +67,20 @@ function Editor({ detail }: { detail: ProductDetail }) {
         </Button>
       </header>
 
-      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto pb-4 pr-2 pl-4 [scrollbar-gutter:stable]">
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pb-4 pr-2 pl-4 [scrollbar-gutter:stable]">
+        {detail.issues.length > 0 && (
+          <section className="rounded-lg bg-attention-soft px-3 py-1.5 text-xs leading-5 text-attention">
+            <h3 className="font-semibold">发布前需处理</h3>
+            <ul className="mt-0.5">
+              {detail.issues.map((issue) => (
+                <li key={issue}>{issue}</li>
+              ))}
+            </ul>
+          </section>
+        )}
         <ImageStrip
           locked={!detail.canReorder}
+          reordering={reorderingIds.includes(detail.id)}
           images={detail.images}
           onReorder={(ids) => void reorder(ids)}
         />
@@ -83,7 +95,7 @@ function Editor({ detail }: { detail: ProductDetail }) {
           {(id) => (
             <TextArea
               id={id}
-              rows={4}
+              rows={3}
               value={title}
               placeholder="填写商品英文标题"
               aria-invalid={tooLong}
@@ -100,16 +112,6 @@ function Editor({ detail }: { detail: ProductDetail }) {
             />
           )}
         </Field>
-        {detail.issues.length > 0 && (
-          <section className="rounded-lg bg-attention-soft px-3 py-2.5 text-attention">
-            <h3 className="font-semibold">发布前需要处理</h3>
-            <ul className="mt-0.5">
-              {detail.issues.map((issue) => (
-                <li key={issue}>{issue}</li>
-              ))}
-            </ul>
-          </section>
-        )}
       </div>
 
       {draft && (

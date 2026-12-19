@@ -10,6 +10,7 @@ import { usePublishStore } from "@/stores/publish";
 import { showError, showInfo } from "@/stores/toast";
 import type { AppInfo, EventItem } from "@/types";
 import { cn } from "@/utils/cn";
+import { messageOf } from "@/utils/errors";
 
 /** 时间格式为 2026-12-19T12:36:38，前 10 位是日期，第 12 位起是时间。 */
 const DATE_LENGTH = 10;
@@ -32,7 +33,7 @@ const TABS: { value: RecordTab; label: string }[] = [
 ];
 
 export function RecordsPage() {
-  const { syncing, sync } = usePublishStore();
+  const { syncing, sync, queue, queueError } = usePublishStore();
   const [tab, setTab] = useState<RecordTab>("tasks");
   const [info, setInfo] = useState<AppInfo | null>(null);
 
@@ -53,9 +54,9 @@ export function RecordsPage() {
   return (
     <PageLayout
       title="任务记录"
-      description={info ? `数据保存在 ${info.dataDir}` : "本机的发布任务和操作记录"}
+      description="核对妙手发布结果，查看本机操作记录。"
       actions={
-        <Button variant="onBrand" onClick={() => void openDataDir().catch(showError)}>
+        <Button title={info?.dataDir} onClick={() => void openDataDir().catch(showError)}>
           <FolderOpenIcon size={15} />
           打开数据目录
         </Button>
@@ -83,8 +84,12 @@ export function RecordsPage() {
         </div>
         {tab === "tasks" && (
           <div className="ml-auto flex gap-2">
-            <Button onClick={() => void exportTasks()}>导出 CSV</Button>
-            <Button variant="primary" disabled={syncing} onClick={() => void sync()}>
+            <Button onClick={() => void exportTasks()}>导出全部 CSV</Button>
+            <Button
+              variant="primary"
+              disabled={syncing || queue?.running || !!queueError}
+              onClick={() => void sync()}
+            >
               <ArrowsClockwiseIcon size={15} className={cn(syncing && "animate-spin")} />
               {syncing ? "正在同步" : "同步妙手发布记录"}
             </Button>
@@ -98,20 +103,45 @@ export function RecordsPage() {
 
 function EventList() {
   const [events, setEvents] = useState<EventItem[] | null>(null);
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const revision = usePublishStore((state) => state.revision);
 
   useEffect(() => {
-    listEvents().then(setEvents, showError);
-  }, []);
+    let active = true;
+    listEvents().then(
+      (data) => {
+        if (!active) return;
+        setEvents(data);
+        setError("");
+      },
+      (reason: unknown) => {
+        if (active) setError(messageOf(reason));
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [attempt, revision]);
+
+  if (error)
+    return (
+      <div role="alert" className="flex items-center gap-3 text-danger">
+        {error}
+        <Button onClick={() => setAttempt((value) => value + 1)}>重试</Button>
+      </div>
+    );
+  if (!events) return <p className="py-8 text-center text-muted">正在读取操作记录…</p>;
 
   return (
     <>
-      {events?.length === 0 && (
+      {events.length === 0 && (
         <p className="rounded-lg bg-canvas px-5 py-8 text-center text-muted">
           还没有记录。导入或修改商品后会显示在这里。
         </p>
       )}
       <div data-selectable className="space-y-6">
-        {groupByDay(events ?? []).map(([day, items]) => (
+        {groupByDay(events).map(([day, items]) => (
           <section key={day} className="grid grid-cols-[112px_minmax(0,1fr)]">
             <h2 className="pt-2.5 font-semibold text-ink">{day}</h2>
             <ol className="divide-y divide-line">

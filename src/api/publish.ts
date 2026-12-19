@@ -21,8 +21,8 @@ export const checkTemplate = () => call<TemplateCheck>("template.check");
 export const getPublishPlan = (ids: number[]) => call<PublishPlan>("publish.plan", { ids });
 
 /** 提交真实发布任务，只能在用户确认后调用。 */
-export const startPublish = (ids: number[], shopId: string, site: string) =>
-  call<QueueState>("publish.start", { ids, shopId, site });
+export const startPublish = (ids: number[], shopId: string, site: string, planToken?: string) =>
+  call<QueueState>("publish.start", { ids, shopId, site, planToken });
 
 export const getQueue = () => call<QueueState>("publish.queue");
 export const stopPublish = () => call<QueueState>("publish.stop");

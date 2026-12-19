@@ -9,6 +9,7 @@ import type {
   ProductStatus,
   ProductSummary,
 } from "@/types";
+import { messageOf } from "@/utils/errors";
 
 import { showError } from "./toast";
 
@@ -25,6 +26,9 @@ interface ProductState {
   items: ProductSummary[];
   counts: ProductCounts;
   loaded: boolean;
+  loading: boolean;
+  loadError: string;
+  thumbRevision: number;
   query: string;
   status: ProductStatus | "";
   checked: ReadonlySet<number>;
@@ -33,6 +37,7 @@ interface ProductState {
   /** 还没保存的修改，按商品保留，切换商品时不会丢 */
   drafts: Readonly<Record<number, Draft>>;
   savingIds: readonly number[];
+  reorderingIds: readonly number[];
 
   load: () => Promise<void>;
   /** 批量操作后同时刷新列表和右侧详情 */
@@ -43,6 +48,7 @@ interface ProductState {
   setView: (view: ProductView) => void;
   toggle: (id: number) => void;
   checkAll: () => void;
+  clearVisible: () => void;
   clearChecked: () => void;
   setDraft: (id: number, draft: Draft) => void;
   discardDraft: (id: number) => void;
@@ -78,53 +84,78 @@ function omit(drafts: ProductState["drafts"], ids: number[]) {
 export const useProductStore = create<ProductState>((set, get) => {
   let loadSequence = 0;
   let openSequence = 0;
+  // 同款排图按操作顺序写入。不同款互不等待，失败时只回退到最后一次确认的顺序。
+  const orders = new Map<number, Promise<ProductDetail>>();
 
   return {
     items: [],
     counts: EMPTY_COUNTS,
     loaded: false,
+    loading: false,
+    loadError: "",
+    thumbRevision: 0,
     query: "",
     status: "",
     checked: new Set(),
     detail: null,
-    view: localStorage.getItem(VIEW_STORAGE_KEY) === "list" ? "list" : "grid",
+    view: localStorage.getItem(VIEW_STORAGE_KEY) === "grid" ? "grid" : "list",
     drafts: {},
     savingIds: [],
+    reorderingIds: [],
 
     load: async () => {
       const sequence = ++loadSequence;
       const { query, status } = get();
+      set({ loading: true, loadError: "" });
       try {
         const [items, counts] = await Promise.all([
           api.listProducts(query, status),
           api.getProductCounts(),
         ]);
         // 输入快时先发的请求可能后到，只认最后一次
-        if (sequence === loadSequence) set({ items, counts, loaded: true });
+        if (sequence !== loadSequence) return;
+        const { detail } = get();
+        const visible = detail && items.some((item) => item.id === detail.id);
+        set({ items, counts, loaded: true, loading: false, detail: visible ? detail : null });
       } catch (error) {
-        showError(error);
-        set({ loaded: true });
+        if (sequence !== loadSequence) return;
+        set({
+          items: [],
+          detail: null,
+          loaded: true,
+          loading: false,
+          loadError: messageOf(error) || "商品读取失败",
+        });
       }
     },
 
     reload: async () => {
+      const sequence = openSequence;
       await get().load();
-      const { detail } = get();
-      if (detail) await get().open(detail.id);
+      const { detail, loading, loadError } = get();
+      if (detail && !loading && !loadError && sequence === openSequence && !orders.has(detail.id)) {
+        await get().open(detail.id);
+      }
     },
 
     setFilter: (filter) => {
-      set(filter);
+      openSequence++;
+      set({ ...filter, items: [], detail: null, loading: true, loadError: "" });
       void get().load();
     },
 
     open: async (id) => {
       const sequence = ++openSequence;
       try {
+        const pending = orders.get(id);
+        if (pending) await pending;
+        if (sequence !== openSequence) return;
         const detail = await api.getProduct(id);
-        if (sequence === openSequence) set({ detail });
+        if (sequence === openSequence && get().items.some((item) => item.id === id)) {
+          set({ detail });
+        }
       } catch (error) {
-        showError(error);
+        if (sequence === openSequence) showError(error);
       }
     },
 
@@ -140,14 +171,23 @@ export const useProductStore = create<ProductState>((set, get) => {
     },
 
     toggle: (id) => {
+      if (!get().items.some((item) => item.id === id)) return;
       const checked = new Set(get().checked);
       if (!checked.delete(id)) checked.add(id);
       set({ checked });
     },
 
     checkAll: () => {
-      const { items, checked } = get();
+      const { items, checked, loading, loadError } = get();
+      if (loading || loadError) return;
       set({ checked: new Set([...checked, ...items.map((item) => item.id)]) });
+    },
+
+    clearVisible: () => {
+      const { checked, items } = get();
+      const remaining = new Set(checked);
+      for (const item of items) remaining.delete(item.id);
+      set({ checked: remaining });
     },
 
     clearChecked: () => set({ checked: new Set() }),
@@ -174,7 +214,10 @@ export const useProductStore = create<ProductState>((set, get) => {
             current === draft || (current?.title === saved.title && current.sku === saved.sku);
           return {
             drafts: unchanged ? omit(state.drafts, [id]) : state.drafts,
-            detail: state.detail?.id === id ? saved : state.detail,
+            detail:
+              state.detail?.id === id
+                ? { ...saved, images: state.detail.images, coverImageId: state.detail.coverImageId }
+                : state.detail,
           };
         });
         await get().load();
@@ -189,23 +232,39 @@ export const useProductStore = create<ProductState>((set, get) => {
 
     reorder: async (imageIds) => {
       const previous = get().detail;
-      if (!previous) return;
+      if (!previous?.canReorder) return;
+      const { id } = previous;
       const byId = new Map(previous.images.map((image) => [image.id, image]));
-      // 先更新界面再保存，拖动时不会闪回
-      set({ detail: { ...previous, images: imageIds.flatMap((id) => byId.get(id) ?? []) } });
-      try {
-        const saved = await api.reorderProductImages(previous.id, imageIds);
-        if (get().detail?.id === saved.id) set({ detail: saved });
-        await get().load();
-      } catch (error) {
-        showError(error);
-        if (get().detail?.id === previous.id) set({ detail: previous });
+      const images = imageIds.flatMap((imageId) => byId.get(imageId) ?? []);
+      const pending = orders.get(id) ?? Promise.resolve(previous);
+      const next = pending.then(async (confirmed) => {
+        try {
+          return await api.reorderProductImages(id, imageIds);
+        } catch (error) {
+          showError(error);
+          return confirmed;
+        }
+      });
+      orders.set(id, next);
+      set({
+        detail: { ...previous, images, coverImageId: images[0]?.id ?? null },
+        reorderingIds: [...orders.keys()],
+      });
+      const saved = await next;
+      if (orders.get(id) !== next) return;
+      orders.delete(id);
+      const { detail } = get();
+      if (detail?.id === id) {
+        set({ detail: { ...detail, images: saved.images, coverImageId: saved.coverImageId } });
       }
+      set({ reorderingIds: [...orders.keys()] });
+      await get().load();
     },
 
     importFolder: async (path, titleCsv) => {
       const result = await api.importProducts(path, titleCsv);
       clearThumbCache();
+      set((state) => ({ thumbRevision: state.thumbRevision + 1 }));
       await get().reload();
       return result;
     },
@@ -234,24 +293,35 @@ export const selectCheckedVisible = (
   checked: ReadonlySet<number>,
 ): number[] => selectBatchItems(items, checked).map((item) => item.id);
 
-export type BatchItem = Pick<ProductSummary, "id" | "title" | "sku">;
+export type BatchItem = Pick<
+  ProductSummary,
+  "id" | "title" | "sku" | "coverImageId" | "imageCount"
+>;
+
+/** 删除和换首图也必须与打开对话框时的筛选范围一致。 */
+export function getSelectionIssue(ids: readonly number[]): string | null {
+  const { loading, loadError, items, checked, savingIds, reorderingIds } =
+    useProductStore.getState();
+  if (loading) return "正在读取商品，请稍后重试。";
+  if (loadError) return "商品列表未能刷新，请重新读取后再操作。";
+  const expected = new Set(ids);
+  const current = selectBatchItems(items, checked);
+  if (!ids.length || current.length !== ids.length || current.some(({ id }) => !expected.has(id))) {
+    return "本次勾选的商品已变化，请重新核对后再试。";
+  }
+  const pending = current.find(({ id }) => savingIds.includes(id) || reorderingIds.includes(id));
+  return pending ? `「${pending.folderName}」正在保存，请稍后重试。` : null;
+}
 
 /** 读取最新状态，避免等待预览、确认或选择导出路径时沿用旧的标题和货号。 */
 export function getBatchIssue(
   batch: readonly BatchItem[],
 ): { message: string; id?: number } | null {
-  const { items, checked, drafts, savingIds } = useProductStore.getState();
+  const issue = getSelectionIssue(batch.map((item) => item.id));
+  if (issue) return { message: issue };
+  const { items, checked, drafts } = useProductStore.getState();
   const current = selectBatchItems(items, checked);
   const expected = new Map(batch.map((item) => [item.id, item]));
-  if (
-    !current.length ||
-    current.length !== batch.length ||
-    current.some(({ id }) => !expected.has(id))
-  ) {
-    return { message: "本次勾选的商品已变化，请重新核对后再试。" };
-  }
-  const pending = current.find(({ id }) => savingIds.includes(id));
-  if (pending) return { message: `「${pending.folderName}」正在保存，请稍后重试。` };
 
   const unsaved = current.filter(({ id }) => drafts[id]);
   if (unsaved.length) {
@@ -266,5 +336,10 @@ export function getBatchIssue(
     const old = expected.get(id);
     return old?.title !== title || old.sku !== sku;
   });
-  return changed ? { message: "商品标题或货号已变化，请重新核对后再试。" } : null;
+  if (changed) return { message: "商品标题或货号已变化，请重新核对后再试。" };
+  const imageChanged = current.some(({ id, coverImageId, imageCount }) => {
+    const old = expected.get(id);
+    return old?.coverImageId !== coverImageId || old.imageCount !== imageCount;
+  });
+  return imageChanged ? { message: "商品首图或图片数量已变化，请重新核对后再试。" } : null;
 }

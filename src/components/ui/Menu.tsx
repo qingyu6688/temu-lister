@@ -20,7 +20,7 @@ export function Menu({ trigger, children, align = "start" }: MenuProps) {
           align={align}
           sideOffset={5}
           collisionPadding={8}
-          className="z-overlay max-h-(--radix-dropdown-menu-content-available-height) min-w-44 animate-pop overflow-y-auto glass-strong rounded-2xl p-1.5"
+          className="z-overlay max-h-(--radix-dropdown-menu-content-available-height) min-w-44 animate-pop overflow-y-auto panel-overlay rounded-xl p-1.5"
         >
           {children}
         </Primitive.Content>

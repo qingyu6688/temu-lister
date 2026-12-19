@@ -47,7 +47,7 @@ export function ProductBrowser() {
       if (!target) return;
       void open(target.id);
       virtualizer.scrollToIndex(Math.floor(next / columns));
-    } else if (event.key === " " && detail) {
+    } else if (event.key === " " && detail && activeIndex >= 0) {
       event.preventDefault();
       toggle(detail.id);
     }
@@ -58,11 +58,15 @@ export function ProductBrowser() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {!isGrid && (
-        <div className={cn(LIST_COLUMNS, "mx-4 h-7 shrink-0 pr-5 text-xs text-muted")}>
+        <div
+          className={cn(
+            LIST_COLUMNS,
+            "h-8 shrink-0 border-y border-line bg-sunken pr-9 pl-4 text-xs text-muted",
+          )}
+        >
           <span />
           <span>商品</span>
-          <span>货号</span>
-          <span>图片</span>
+          <span>商品图</span>
           <span>状态</span>
         </div>
       )}
@@ -72,9 +76,8 @@ export function ProductBrowser() {
         aria-label="商品列表，用方向键切换，空格勾选"
         onKeyDown={handleKeyDown}
         className={cn(
-          "min-h-0 flex-1 overflow-y-auto px-4 pt-1 [scrollbar-gutter:stable] focus-visible:-outline-offset-2",
-          // 给浮动的批量栏留位置，最后一行不会被挡住
-          checked.size > 0 ? "pb-20" : "pb-4",
+          "min-h-0 flex-1 overflow-y-auto px-4 [scrollbar-gutter:stable] focus-visible:-outline-offset-2",
+          isGrid && "py-3",
         )}
       >
         <div className="relative" style={{ height: virtualizer.getTotalSize() }}>

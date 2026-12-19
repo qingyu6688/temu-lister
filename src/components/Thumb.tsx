@@ -2,6 +2,7 @@ import { ImageBrokenIcon } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
 
 import { getThumb, type ImageKind, type ThumbSize } from "@/api/images";
+import { useProductStore } from "@/stores/products";
 import { cn } from "@/utils/cn";
 
 interface ThumbProps {
@@ -13,10 +14,17 @@ interface ThumbProps {
 }
 
 export function Thumb({ kind, id, alt, size = "small", className }: ThumbProps) {
+  const revision = useProductStore((state) => state.thumbRevision);
   return (
     <span className={cn("block shrink-0 overflow-hidden bg-canvas", className)}>
       {id !== null && (
-        <ThumbImage key={`${kind}-${id}-${size}`} kind={kind} id={id} size={size} alt={alt} />
+        <ThumbImage
+          key={`${kind}-${id}-${size}-${revision}`}
+          kind={kind}
+          id={id}
+          size={size}
+          alt={alt}
+        />
       )}
     </span>
   );

@@ -4,7 +4,7 @@ import { Checkbox } from "@/components/ui/Checkbox";
 import type { ProductSummary } from "@/types";
 import { cn } from "@/utils/cn";
 
-export const LIST_COLUMNS = "grid grid-cols-[40px_minmax(0,1fr)_112px_48px_168px] items-center";
+export const LIST_COLUMNS = "grid grid-cols-[40px_minmax(0,1fr)_64px_136px] items-center";
 
 interface ProductItemProps {
   item: ProductSummary;
@@ -40,9 +40,8 @@ export function ProductCard({
       aria-current={active}
       onClick={onOpen}
       className={cn(
-        "group flex min-w-0 cursor-default flex-col overflow-hidden rounded-2xl bg-white/70 ring-1 ring-white transition duration-200 hover:-translate-y-0.5 hover:shadow-card",
-        (active || checked) && "ring-2 ring-accent",
-        checked && "bg-accent-soft",
+        "group flex min-w-0 cursor-default flex-col overflow-hidden rounded-xl bg-white ring-1 ring-line transition-shadow hover:shadow-card",
+        active && "ring-2 ring-accent",
       )}
     >
       <div className="relative">
@@ -83,8 +82,8 @@ export function ProductRow({ item, active, checked, unsaved, onOpen, onToggle }:
       onClick={onOpen}
       className={cn(
         LIST_COLUMNS,
-        "h-full cursor-default rounded-lg pr-3 transition-colors",
-        active || checked ? "bg-accent-soft" : "hover:bg-sunken",
+        "h-full cursor-default border-b border-line pr-3 transition-colors",
+        active ? "bg-accent-soft shadow-[inset_3px_0_0_var(--color-accent)]" : "hover:bg-sunken",
       )}
     >
       <span className="grid place-items-center">
@@ -93,15 +92,13 @@ export function ProductRow({ item, active, checked, unsaved, onOpen, onToggle }:
       <span className="flex min-w-0 items-center gap-3 pr-4">
         <Thumb kind="product" id={item.coverImageId} alt="" className="size-13 rounded-lg" />
         <span className="min-w-0">
-          <ItemTitle title={item.title} className="block truncate" />
-          <span className="block truncate text-xs text-muted">
+          <ItemTitle title={item.title} className="block truncate text-sm" />
+          <span data-selectable className="mt-1 block truncate text-xs text-muted" title={item.sku}>
+            {item.sku && <>{item.sku} · </>}
             {item.folderName}
             {item.collectBoxId && `，采集箱 ${item.collectBoxId}`}
           </span>
         </span>
-      </span>
-      <span data-selectable className="truncate pr-3">
-        {item.sku}
       </span>
       <span>{item.imageCount}</span>
       <span className="min-w-0 text-xs">

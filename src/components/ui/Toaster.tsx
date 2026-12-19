@@ -13,7 +13,7 @@ export function Toaster() {
         <div
           key={toast.id}
           role={toast.tone === "error" ? "alert" : "status"}
-          className="pointer-events-auto flex max-w-[520px] animate-pop items-center gap-2 glass-strong rounded-full py-2 pr-2 pl-3.5 text-ink"
+          className="pointer-events-auto flex max-w-[520px] animate-pop items-center gap-2 panel-overlay rounded-xl py-2 pr-2 pl-3.5 text-ink"
         >
           {toast.tone === "error" ? (
             <WarningCircleIcon size={17} weight="fill" className="shrink-0 text-danger" />

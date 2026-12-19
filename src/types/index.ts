@@ -132,11 +132,13 @@ export interface PublishTemplate extends TemplateInput {
 export type PublishRoute = "direct" | "collect_box";
 
 export interface PublishPlanItem extends PreviewItem {
+  collectBoxId?: string | null;
   route: PublishRoute;
   blockers: string[];
 }
 
 export interface PublishPlan {
+  planToken: string;
   template: PublishTemplate;
   items: PublishPlanItem[];
 }
@@ -163,6 +165,9 @@ export interface PublishTask {
   shopName: string;
   siteName: string;
   route: PublishRoute | "synced";
+  remoteTaskId: string;
+  remoteStatus: string;
+  canRelease: boolean;
   status: ProductStatus;
   platformItemId: string;
   collectBoxId: string;

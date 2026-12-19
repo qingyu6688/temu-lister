@@ -46,7 +46,7 @@ export function Dialog({
           aria-describedby={description ? undefined : ""}
           onOpenAutoFocus={focusFirstControl}
           className={cn(
-            "fixed inset-0 z-overlay m-auto flex h-fit max-h-[84vh] w-[480px] animate-pop flex-col glass-strong rounded-3xl outline-none",
+            "fixed inset-0 z-overlay m-auto flex h-fit max-h-[84vh] w-[480px] animate-pop flex-col panel-overlay rounded-xl outline-none",
             className,
           )}
         >

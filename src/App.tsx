@@ -21,12 +21,12 @@ const PAGES: { to: string; label: string; icon: Icon }[] = [
 
 export function App() {
   return (
-    <div className="grid h-full grid-cols-[96px_minmax(0,1fr)] gap-4">
+    <div className="flex h-full flex-col bg-canvas">
       <nav
         aria-label="主导航"
-        className="glass my-3 ml-3 flex flex-col items-center gap-1.5 rounded-3xl px-1.5 pt-4 text-on-brand"
+        className="flex h-14 shrink-0 items-center gap-1 border-b border-line bg-white px-5"
       >
-        <span className="mb-5 flex flex-col items-center gap-1 text-sm font-semibold">
+        <span className="mr-5 flex items-center gap-2 border-r border-line pr-6 text-[17px] font-semibold text-ink">
           <Logo className="size-9" />
           上架台
         </span>
@@ -37,23 +37,23 @@ export function App() {
             end
             className={({ isActive }) =>
               cn(
-                "flex h-16 w-full flex-col items-center justify-center gap-1 rounded-2xl text-xs transition",
+                "flex h-9 items-center justify-center gap-2 rounded-lg px-4 text-sm transition-colors",
                 isActive
-                  ? "bg-white/85 font-semibold text-accent shadow-card"
-                  : "hover:bg-white/45",
+                  ? "bg-accent-soft font-semibold text-accent"
+                  : "hover:bg-sunken hover:text-ink",
               )
             }
           >
             {({ isActive }) => (
               <>
-                <PageIcon size={23} weight={isActive ? "fill" : "regular"} />
+                <PageIcon size={18} weight={isActive ? "fill" : "regular"} />
                 {label}
               </>
             )}
           </NavLink>
         ))}
       </nav>
-      <main className="min-h-0 min-w-0 pr-3 pb-3">
+      <main className="min-h-0 min-w-0 flex-1 px-4 pb-4">
         <Outlet />
       </main>
       <QueueBar />

@@ -30,6 +30,10 @@ export function PublishDialog({ plan, onClose, onLocate, onCheck }: PublishDialo
 
   const submit = async (): Promise<void> => {
     if (!onCheck()) return;
+    if (!plan.planToken) {
+      setError("确认信息不完整，请返回后重新核对发布");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -37,6 +41,7 @@ export function PublishDialog({ plan, onClose, onLocate, onCheck }: PublishDialo
         ready.map((item) => item.id),
         template.shopId,
         template.site,
+        plan.planToken,
       );
       onClose();
     } catch (reason) {
@@ -50,8 +55,8 @@ export function PublishDialog({ plan, onClose, onLocate, onCheck }: PublishDialo
       open
       onClose={() => !busy && onClose()}
       title="确认发布"
-      description="点发布后会向妙手提交真实任务，请核对店铺、站点和商品。"
-      className="w-[860px]"
+      description={`选择 ${items.length} 款，实际提交 ${ready.length} 款，跳过 ${blocked.length} 款。点击发布会提交真实任务。`}
+      className="w-[900px]"
       footer={
         <>
           <Button variant="ghost" disabled={busy} onClick={onClose}>
@@ -67,21 +72,26 @@ export function PublishDialog({ plan, onClose, onLocate, onCheck }: PublishDialo
         </>
       }
     >
-      <dl className="mb-4 grid grid-cols-3 gap-4 rounded-2xl bg-canvas px-4 py-3">
-        <Fact label="目标店铺" value={template.shopName} />
-        <Fact label="站点" value={template.siteName} />
-        <Fact label="模板" value={template.shopTemplate || template.productTemplate} />
-      </dl>
-      {error && (
-        <p role="alert" className="mb-3 text-danger">
-          {error}
-        </p>
-      )}
-      {usesSavedContent && (
-        <p className="mb-3 text-muted">
-          「用原采集箱」的商品发布的是妙手里已保存的内容，在这里改过的标题和图片不会带过去。
-        </p>
-      )}
+      <div className="sticky top-0 z-10 bg-white pb-2">
+        <dl className="grid grid-cols-3 gap-3 rounded-lg bg-canvas px-4 py-3">
+          <Fact label="目标店铺" value={template.shopName} />
+          <Fact label="站点" value={template.siteName} />
+          <Fact label="提交方式" value={usesSavedContent ? "含原采集箱内容" : "新款直发"} />
+          <Fact label="店铺模板" value={template.shopTemplate || "未使用"} />
+          <Fact label="产品模板" value={template.productTemplate || "未使用"} />
+          <Fact label="SKU 模板" value={template.skuTemplate || "未使用"} />
+        </dl>
+        {error && (
+          <p role="alert" className="mb-3 text-danger">
+            {error}
+          </p>
+        )}
+        {usesSavedContent && (
+          <p className="mt-2 text-attention">
+            「用原采集箱」的商品发布的是妙手里已保存的内容，在这里改过的标题和图片不会带过去。
+          </p>
+        )}
+      </div>
       <table className="w-full table-fixed text-left">
         <thead className="border-b border-line text-xs text-muted">
           <tr>
@@ -107,7 +117,7 @@ function Fact({ label, value }: { label: string; value: string }) {
   return (
     <div className="min-w-0">
       <dt className="text-xs text-muted">{label}</dt>
-      <dd className="truncate text-[15px] font-semibold text-ink" title={value}>
+      <dd className="break-all text-sm font-semibold text-ink" title={value}>
         {value}
       </dd>
     </div>
@@ -130,7 +140,16 @@ function PlanRow({ item, onLocate }: { item: PublishPlanItem; onLocate: (id: num
         {item.sku}
       </td>
       <td className="py-2.5">{item.imageCount}</td>
-      <td className="py-2.5">{ROUTE_LABELS[item.route]}</td>
+      <td className="py-2.5">
+        {ROUTE_LABELS[item.route]}
+        {item.route === "collect_box" && (
+          <p className="break-all text-xs text-attention">
+            沿用妙手内容
+            <br />
+            {item.collectBoxId}
+          </p>
+        )}
+      </td>
       <td className="py-2.5">
         {item.blockers.length === 0 ? (
           <span className="font-medium text-success">可以发布</span>

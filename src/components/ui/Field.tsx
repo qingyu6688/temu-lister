@@ -3,7 +3,7 @@ import { useId, type ComponentProps, type ReactNode } from "react";
 import { cn } from "@/utils/cn";
 
 const CONTROL =
-  "w-full rounded-xl border border-line-strong bg-white/75 px-2.5 text-ink transition placeholder:text-muted/80 hover:border-muted focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20";
+  "w-full rounded-lg border border-line-strong bg-white px-2.5 text-ink transition placeholder:text-muted/80 hover:border-muted focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20";
 
 export function TextInput({ className, ...props }: ComponentProps<"input">) {
   return <input spellCheck={false} className={cn(CONTROL, "h-8", className)} {...props} />;
