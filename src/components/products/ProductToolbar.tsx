@@ -12,7 +12,7 @@ import { Menu, MenuRadioGroup, MenuRadioItem } from "@/components/ui/Menu";
 import { useStatusLabel } from "@/hooks/useStatusLabel";
 import { selectCheckedVisible, useProductStore, type ProductView } from "@/stores/products";
 import { usePublishStore } from "@/stores/publish";
-import type { ProductStatus } from "@/types";
+import type { ProductFilter, ProductStatus } from "@/types";
 import { cn } from "@/utils/cn";
 import { STATUS_GROUPS } from "@/utils/status";
 
@@ -42,7 +42,7 @@ export function ProductToolbar() {
   const labelOf = useStatusLabel();
   const checkedCount = selectCheckedVisible(items, checked).length;
   const allChecked = checkedCount > 0 && checkedCount === items.length;
-  const select = (value: ProductStatus | "") => setFilter({ status: value });
+  const select = (value: ProductFilter) => setFilter({ status: value });
 
   return (
     <div className="shrink-0 px-4 pt-1">
@@ -64,6 +64,15 @@ export function ProductToolbar() {
             {labelOf(value)}
           </Tab>
         ))}
+        {(!!counts.reviewPending || status === "material_pending") && (
+          <Tab
+            active={status === "material_pending"}
+            count={counts.reviewPending ?? 0}
+            onClick={() => select("material_pending")}
+          >
+            素材待核对
+          </Tab>
+        )}
         {LATER_GROUPS.map((group) => {
           const current = group.statuses.find((value) => value === status);
           const total = group.statuses.reduce((sum, value) => sum + counts.byStatus[value], 0);

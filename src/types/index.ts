@@ -12,7 +12,10 @@ export type ProductStatus =
   | "publish_failed"
   | "publish_unknown";
 
+export type ProductFilter = ProductStatus | "material_pending" | "";
+
 export interface ProductSummary {
+  reviewPending?: boolean;
   id: number;
   title: string;
   folderName: string;
@@ -50,6 +53,7 @@ export interface ProductDetail extends ProductSummary {
 }
 
 export interface ProductCounts {
+  reviewPending?: number;
   total: number;
   images: number;
   /** 是否已设置发布模板 */
@@ -58,6 +62,7 @@ export interface ProductCounts {
 }
 
 export interface ImportResult {
+  pending?: number;
   created: number;
   updated: number;
   warnings: string[];

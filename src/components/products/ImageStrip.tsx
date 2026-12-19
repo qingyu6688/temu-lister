@@ -10,11 +10,18 @@ import { cn } from "@/utils/cn";
 interface ImageStripProps {
   images: ImageItem[];
   locked: boolean;
+  reviewPending?: boolean;
   reordering: boolean;
   onReorder: (imageIds: number[]) => void;
 }
 
-export function ImageStrip({ images, locked, reordering, onReorder }: ImageStripProps) {
+export function ImageStrip({
+  images,
+  locked,
+  reviewPending,
+  reordering,
+  onReorder,
+}: ImageStripProps) {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const order = useDragOrder(
     images.map((image) => image.id),
@@ -103,7 +110,13 @@ export function ImageStrip({ images, locked, reordering, onReorder }: ImageStrip
           <ArrowRightIcon size={15} />
         </Button>
         <span className="ml-auto text-xs text-muted">
-          {reordering ? "正在保存顺序" : locked ? "创建后不可排图" : "拖动排序，自动保存"}
+          {reordering
+            ? "正在保存顺序"
+            : reviewPending
+              ? "请先核对素材"
+              : locked
+                ? "创建后不可排图"
+                : "拖动排序，自动保存"}
         </span>
       </div>
     </div>

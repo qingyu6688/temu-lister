@@ -167,6 +167,33 @@ describe("筛选与批量操作范围", () => {
   });
 });
 
+describe("核对素材后刷新商品", () => {
+  it("同名替换刷新图片及详情，保留筛选外的草稿", async () => {
+    const refreshed = { ...first, title: "New version", reviewPending: false };
+    state().setDraft(second.id, edited);
+    vi.mocked(api.listProducts).mockResolvedValue([refreshed]);
+    vi.mocked(api.getProductCounts).mockResolvedValue({ ...state().counts, reviewPending: 0 });
+    vi.mocked(api.getProduct).mockResolvedValue(refreshed);
+    const before = state().thumbRevision;
+    await state().refreshMaterials();
+    expect(state().detail).toEqual(refreshed);
+    expect(state().thumbRevision).toBe(before + 1);
+    expect(state().drafts[second.id]).toEqual(edited);
+    expect(state().counts.reviewPending).toBe(0);
+  });
+
+  it("待核对筛选下采纳后当前款离开列表，不复用旧详情", async () => {
+    useProductStore.setState({ status: "material_pending" });
+    vi.mocked(api.listProducts).mockResolvedValue([second]);
+    vi.mocked(api.getProductCounts).mockResolvedValue({ ...state().counts, reviewPending: 1 });
+    await state().refreshMaterials();
+    expect(api.listProducts).toHaveBeenCalledWith("", "material_pending");
+    expect(state().detail).toBeNull();
+    expect(state().items).toEqual([second]);
+    expect(api.getProduct).not.toHaveBeenCalled();
+  });
+});
+
 describe("图片排序", () => {
   const images = [1, 2, 3].map((id) => ({
     id,

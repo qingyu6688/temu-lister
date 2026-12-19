@@ -3,7 +3,7 @@ import type {
   PreviewItem,
   ProductCounts,
   ProductDetail,
-  ProductStatus,
+  ProductFilter,
   ProductSummary,
 } from "@/types";
 
@@ -12,7 +12,7 @@ import { call } from "./client";
 export const importProducts = (path: string, titleCsv: string) =>
   call<ImportResult>("products.import", { path, titleCsv });
 
-export const listProducts = (query: string, status: ProductStatus | "") =>
+export const listProducts = (query: string, status: ProductFilter) =>
   call<ProductSummary[]>("products.list", { query, status });
 
 export const getProductCounts = () => call<ProductCounts>("products.counts");

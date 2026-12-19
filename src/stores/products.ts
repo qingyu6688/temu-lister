@@ -6,7 +6,7 @@ import type {
   ImportResult,
   ProductCounts,
   ProductDetail,
-  ProductStatus,
+  ProductFilter,
   ProductSummary,
 } from "@/types";
 import { messageOf } from "@/utils/errors";
@@ -30,7 +30,7 @@ interface ProductState {
   loadError: string;
   thumbRevision: number;
   query: string;
-  status: ProductStatus | "";
+  status: ProductFilter;
   checked: ReadonlySet<number>;
   detail: ProductDetail | null;
   view: ProductView;
@@ -42,7 +42,8 @@ interface ProductState {
   load: () => Promise<void>;
   /** 批量操作后同时刷新列表和右侧详情 */
   reload: () => Promise<void>;
-  setFilter: (filter: { query?: string; status?: ProductStatus | "" }) => void;
+  refreshMaterials: () => Promise<void>;
+  setFilter: (filter: { query?: string; status?: ProductFilter }) => void;
   open: (id: number) => Promise<void>;
   close: () => void;
   setView: (view: ProductView) => void;
@@ -261,11 +262,15 @@ export const useProductStore = create<ProductState>((set, get) => {
       await get().load();
     },
 
-    importFolder: async (path, titleCsv) => {
-      const result = await api.importProducts(path, titleCsv);
+    refreshMaterials: async () => {
       clearThumbCache();
       set((state) => ({ thumbRevision: state.thumbRevision + 1 }));
       await get().reload();
+    },
+
+    importFolder: async (path, titleCsv) => {
+      const result = await api.importProducts(path, titleCsv);
+      await get().refreshMaterials();
       return result;
     },
 

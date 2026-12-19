@@ -48,7 +48,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
         open
         onClose={onClose}
         title="导入完成"
-        description={`新增 ${result.created} 款，更新 ${result.updated} 款。`}
+        description={`新增 ${result.created} 款，更新 ${result.updated} 款。${result.pending ? `另有 ${result.pending} 款保留原记录，可在「素材待核对」中查看。` : ""}`}
         footer={
           <Button variant="primary" onClick={onClose}>
             查看商品

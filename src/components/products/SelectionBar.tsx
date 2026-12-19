@@ -17,17 +17,19 @@ import {
 } from "@/stores/products";
 import { usePublishStore } from "@/stores/publish";
 import { showError, showInfo } from "@/stores/toast";
-import type { PreviewItem, PublishPlan } from "@/types";
+import type { PreviewItem, ProductSummary, PublishPlan } from "@/types";
 import type { TitlePlan } from "@/types/titleJobs";
 import { titleRequestIds } from "@/utils/titleJobs";
 
 import { BatchProgress } from "./BatchProgress";
 import { CoverDialog } from "./CoverDialog";
+import { MaterialScanDialog } from "./MaterialScanDialog";
 import { PreviewDialog } from "./PreviewDialog";
 import { TitleDialog } from "./TitleDialog";
 
 type OpenDialog =
   | { kind: "delete" | "cover"; ids: number[] }
+  | { kind: "materials"; batch: ProductSummary[] }
   | { kind: "titles"; plan: TitlePlan; batch: BatchItem[]; ids: number[] }
   | { kind: "preview"; report: PreviewItem[] }
   | { kind: "publish"; plan: PublishPlan };
@@ -154,6 +156,14 @@ export function SelectionBar() {
             <MenuItem disabled={blocked} onSelect={() => beginEdit("cover")}>
               批量设置首图
             </MenuItem>
+            <MenuItem
+              disabled={blocked || !!queueError}
+              onSelect={() => {
+                if (checkBatch(selected)) setDialog({ kind: "materials", batch: selected });
+              }}
+            >
+              批量核对素材
+            </MenuItem>
             <MenuItem disabled={blocked} onSelect={() => beginEdit("delete")}>
               <span className="text-danger">删除选中商品</span>
             </MenuItem>
@@ -201,6 +211,7 @@ export function SelectionBar() {
         />
       )}
       {dialog?.kind === "cover" && <CoverDialog ids={dialog.ids} onClose={close} />}
+      {dialog?.kind === "materials" && <MaterialScanDialog batch={dialog.batch} onClose={close} />}
       {dialog?.kind === "titles" && (
         <TitleDialog plan={dialog.plan} batch={dialog.batch} ids={dialog.ids} onClose={close} />
       )}

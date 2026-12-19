@@ -1,15 +1,18 @@
 import { FolderOpenIcon, XIcon } from "@phosphor-icons/react";
+import { useState } from "react";
 
 import { openProductFolder } from "@/api/products";
 import { Button } from "@/components/ui/Button";
 import { Field, TextArea, TextInput } from "@/components/ui/Field";
 import { useProductStore } from "@/stores/products";
+import { usePublishStore } from "@/stores/publish";
 import { showError, showInfo } from "@/stores/toast";
 import type { ProductDetail } from "@/types";
 import { cn } from "@/utils/cn";
 import { TITLE_MAX_LENGTH } from "@/utils/constants";
 
 import { ImageStrip } from "./ImageStrip";
+import { MaterialDialog } from "./MaterialDialog";
 
 export function ProductInspector({ detail }: { detail: ProductDetail }) {
   return (
@@ -26,7 +29,11 @@ export function ProductInspector({ detail }: { detail: ProductDetail }) {
 function Editor({ detail }: { detail: ProductDetail }) {
   const { drafts, savingIds, reorderingIds, setDraft, discardDraft, save, reorder, close } =
     useProductStore();
+  const [reviewing, setReviewing] = useState(false);
+  const { queue, queueError, syncing } = usePublishStore();
   const saving = savingIds.includes(detail.id);
+  const reviewBlocked =
+    saving || reorderingIds.includes(detail.id) || syncing || !!queue?.running || !!queueError;
 
   const saved = { title: detail.title, sku: detail.sku };
   const draft = drafts[detail.id];
@@ -54,6 +61,16 @@ function Editor({ detail }: { detail: ProductDetail }) {
           {detail.folderName}
         </h2>
         <Button
+          variant={detail.reviewPending ? "primary" : "ghost"}
+          disabled={reviewBlocked}
+          onClick={() => {
+            if (draft) return showError("请先保存或还原当前款的修改");
+            setReviewing(true);
+          }}
+        >
+          核对素材
+        </Button>
+        <Button
           variant="ghost"
           square
           aria-label="打开源文件夹"
@@ -80,6 +97,7 @@ function Editor({ detail }: { detail: ProductDetail }) {
         )}
         <ImageStrip
           locked={!detail.canReorder}
+          reviewPending={detail.reviewPending}
           reordering={reorderingIds.includes(detail.id)}
           images={detail.images}
           onReorder={(ids) => void reorder(ids)}
@@ -114,6 +132,17 @@ function Editor({ detail }: { detail: ProductDetail }) {
         </Field>
       </div>
 
+      {reviewing && (
+        <MaterialDialog
+          id={detail.id}
+          onClose={() => setReviewing(false)}
+          onAccepted={() => {
+            setReviewing(false);
+            showInfo("本机素材已更新，发布记录保持不变");
+            void useProductStore.getState().refreshMaterials().catch(showError);
+          }}
+        />
+      )}
       {draft && (
         <footer className="flex shrink-0 items-center gap-2 border-t border-line px-4 py-3">
           <span className="mr-auto text-muted">有未保存的修改</span>

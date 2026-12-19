@@ -15,7 +15,8 @@ interface ProductItemProps {
   onToggle: () => void;
 }
 
-function describeIssues({ issues }: ProductSummary) {
+function describeIssues({ issues, reviewPending }: ProductSummary) {
+  if (reviewPending) return "素材待核对";
   return issues.length > 1 ? `${issues[0]} 等 ${issues.length} 项` : issues[0];
 }
 
