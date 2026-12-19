@@ -1,5 +1,6 @@
 import { FolderPlusIcon, MagnifyingGlassIcon } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router";
 
 import { PageHeader } from "@/components/PageLayout";
 import { ImportDialog } from "@/components/products/ImportDialog";
@@ -23,11 +24,21 @@ export function ProductsPage() {
   const { items, counts, loaded, loading, loadError, detail, query, reload, setFilter } =
     useProductStore();
   const [importing, setImporting] = useState(false);
+  const [params] = useSearchParams();
+  const productId = Number(params.get("product"));
 
   useEffect(() => {
     // 通用图设置会影响商品状态，每次回到本页都重新读取
-    void reload();
-  }, [reload]);
+    let active = true;
+    void reload().then(() => {
+      if (active && Number.isSafeInteger(productId) && productId > 0) {
+        void useProductStore.getState().open(productId);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [productId, reload]);
 
   const openImport = () => setImporting(true);
   const isEmpty = loaded && !loadError && !loading && counts.total === 0;

@@ -5,6 +5,7 @@ import { cn } from "@/utils/cn";
 interface BatchProgressProps {
   progress: CheckStatus;
   onCancel: () => void;
+  resuming?: boolean;
 }
 
 function stageText(progress: CheckStatus): string {
@@ -16,7 +17,7 @@ function stageText(progress: CheckStatus): string {
   return "正在校验商品和图片";
 }
 
-export function BatchProgress({ progress, onCancel }: BatchProgressProps) {
+export function BatchProgress({ progress, onCancel, resuming }: BatchProgressProps) {
   const { total, done, issues, kind, state, phase } = progress;
   const stopping = state === "cancelling";
   const writing = phase === "writing";
@@ -56,7 +57,9 @@ export function BatchProgress({ progress, onCancel }: BatchProgressProps) {
             ? "即将完成，文件保存期间不能取消。"
             : kind === "export"
               ? "取消会保留原文件。"
-              : "取消会保留勾选，不会提交商品。"}
+              : resuming
+                ? "取消核对不会提交商品或修改原批次。"
+                : "取消会保留勾选，不会提交商品。"}
         </p>
         <Button onClick={onCancel} disabled={stopping || writing}>
           {stopping ? "正在取消" : kind === "export" ? "取消导出" : "取消校验"}

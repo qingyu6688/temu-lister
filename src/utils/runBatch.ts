@@ -80,9 +80,10 @@ export async function runBatch<K extends BatchKind>(
   path: string,
   signal: AbortSignal,
   update: (next: CheckStatus) => void,
+  resumeBatchId?: number,
 ): Promise<BatchResults[K] | null> {
   if (signal.aborted) return null;
-  let job = await startBatch(kind, ids, path);
+  let job = await startBatch(kind, ids, path, resumeBatchId);
   const id = job.jobId;
   let failures = 0;
   let recovering = false;
@@ -91,7 +92,15 @@ export async function runBatch<K extends BatchKind>(
       throw new Error("校验范围已变化，请重新选择商品");
     }
     if (job.state !== "running" && job.state !== "cancelling") {
-      return resultOf(job, ids, signal.aborted);
+      const result = resultOf(job, ids, signal.aborted);
+      if (
+        result &&
+        kind === "plan" &&
+        (!("items" in result) || result.resumeBatchId !== resumeBatchId)
+      ) {
+        throw new Error("发布批次和本次核对不一致，请刷新后重试。");
+      }
+      return result;
     }
     const stopping = signal.aborted && job.state === "running" && job.phase !== "writing";
     update(stopping ? { ...job, state: "cancelling" } : job);

@@ -1,9 +1,11 @@
 import { ArrowsClockwiseIcon, FolderOpenIcon } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router";
 
 import { exportPublishTasks } from "@/api/publish";
 import { canPickFiles, getAppInfo, listEvents, openDataDir, pickSavePath } from "@/api/system";
 import { PageLayout } from "@/components/PageLayout";
+import { PublishBatches } from "@/components/publish/PublishBatches";
 import { PublishTaskTable } from "@/components/publish/PublishTaskTable";
 import { Button } from "@/components/ui/Button";
 import { usePublishStore } from "@/stores/publish";
@@ -25,16 +27,25 @@ function groupByDay(events: EventItem[]): [string, EventItem[]][] {
   return [...groups];
 }
 
-type RecordTab = "tasks" | "events";
+type RecordTab = "tasks" | "batches" | "events";
 
 const TABS: { value: RecordTab; label: string }[] = [
   { value: "tasks", label: "发布任务" },
+  { value: "batches", label: "发布批次" },
   { value: "events", label: "操作记录" },
 ];
 
 export function RecordsPage() {
   const { syncing, sync, queue, queueError } = usePublishStore();
-  const [tab, setTab] = useState<RecordTab>("tasks");
+  const [params, setParams] = useSearchParams();
+  const tab: RecordTab = params.has("batch")
+    ? "batches"
+    : params.has("events")
+      ? "events"
+      : "tasks";
+  const setTab = (next: RecordTab): void => {
+    setParams(next === "batches" ? { batch: "" } : next === "events" ? { events: "" } : {});
+  };
   const [info, setInfo] = useState<AppInfo | null>(null);
 
   useEffect(() => {
@@ -96,7 +107,16 @@ export function RecordsPage() {
           </div>
         )}
       </div>
-      {tab === "tasks" ? <PublishTaskTable /> : <EventList />}
+      {tab === "tasks" ? (
+        <PublishTaskTable />
+      ) : tab === "batches" ? (
+        <PublishBatches
+          selected={Number(params.get("batch"))}
+          onSelect={(id) => setParams({ batch: String(id) }, { replace: true })}
+        />
+      ) : (
+        <EventList />
+      )}
     </PageLayout>
   );
 }

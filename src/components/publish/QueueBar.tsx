@@ -1,5 +1,6 @@
 import { XIcon } from "@phosphor-icons/react";
 import { useEffect } from "react";
+import { Link } from "react-router";
 
 import { Button } from "@/components/ui/Button";
 import { usePublishStore } from "@/stores/publish";
@@ -37,6 +38,14 @@ export function QueueBar() {
           {summary}
         </p>
         {queueError && <Button onClick={() => void watch()}>刷新进度</Button>}
+        {queue?.batchId && !queueError && (
+          <Link
+            to={`/records?batch=${queue.batchId}`}
+            className="shrink-0 rounded px-2 py-1 font-medium text-accent hover:bg-accent-soft"
+          >
+            查看批次 #{queue.batchId}
+          </Link>
+        )}
         {queue?.running ? (
           <Button disabled={queue.stopping} onClick={() => void stop()}>
             {queue.stopping ? "等待当前这款" : "停止队列"}

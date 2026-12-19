@@ -89,6 +89,17 @@ describe("校验进度和取消", () => {
     expect(await task).toBeNull();
   });
 
+  it("续跑校验只发起一次，取消后不使用该批次的计划", async () => {
+    vi.mocked(api.startBatch).mockResolvedValue({ ...running, kind: "plan", result: null });
+    vi.mocked(api.cancelBatch).mockResolvedValue({ ...cancelled, kind: "plan", result: null });
+    const task = runBatch("plan", [9], "", control.signal, update, 18);
+    control.abort();
+    expect(await task).toBeNull();
+    expect(api.startBatch).toHaveBeenCalledWith("plan", [9], "", 18);
+    expect(api.startBatch).toHaveBeenCalledOnce();
+    expect(api.cancelBatch).toHaveBeenCalledWith("job-1");
+  });
+
   it("写文件已开始时如实返回最终路径", async () => {
     vi.mocked(api.startBatch).mockResolvedValue(exporting);
     vi.mocked(api.cancelBatch).mockResolvedValue({ ...exporting, phase: "writing", done: 1 });

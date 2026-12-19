@@ -7,6 +7,7 @@ import type {
   TemplateCheck,
   TemplateInput,
 } from "@/types";
+import type { PublishBatchDetail, PublishBatchSummary } from "@/types/publishBatch";
 
 import { call } from "./client";
 
@@ -21,8 +22,26 @@ export const checkTemplate = () => call<TemplateCheck>("template.check");
 export const getPublishPlan = (ids: number[]) => call<PublishPlan>("publish.plan", { ids });
 
 /** 提交真实发布任务，只能在用户确认后调用。 */
-export const startPublish = (ids: number[], shopId: string, site: string, planToken?: string) =>
-  call<QueueState>("publish.start", { ids, shopId, site, planToken });
+export const startPublish = (
+  ids: number[],
+  shopId: string,
+  site: string,
+  planToken?: string,
+  resumeBatchId?: number,
+): Promise<QueueState> =>
+  call("publish.start", {
+    ids,
+    shopId,
+    site,
+    planToken,
+    ...(resumeBatchId === undefined ? {} : { resumeBatchId }),
+  });
+
+export const listPublishBatches = (): Promise<PublishBatchSummary[]> => call("publish.batches");
+export const getPublishBatch = (batchId: number): Promise<PublishBatchDetail> =>
+  call("publish.batch", { batchId });
+export const exportPublishBatch = (batchId: number, path: string): Promise<{ path: string }> =>
+  call("publish.exportBatch", { batchId, path });
 
 export const getQueue = () => call<QueueState>("publish.queue");
 export const stopPublish = () => call<QueueState>("publish.stop");

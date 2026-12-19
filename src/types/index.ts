@@ -138,12 +138,14 @@ export interface PublishPlanItem extends PreviewItem {
 }
 
 export interface PublishPlan {
+  resumeBatchId?: number;
   planToken: string;
   template: PublishTemplate;
   items: PublishPlanItem[];
 }
 
 export interface QueueState {
+  batchId?: number;
   running: boolean;
   stopping: boolean;
   total: number;

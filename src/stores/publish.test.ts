@@ -88,8 +88,22 @@ describe("队列状态", () => {
     vi.mocked(api.startPublish).mockResolvedValue(running);
     vi.mocked(api.getQueue).mockResolvedValue(finished);
     await state().start([1, 2], "店铺甲", "US", "核对凭据");
-    expect(api.startPublish).toHaveBeenCalledWith([1, 2], "店铺甲", "US", "核对凭据");
+    expect(api.startPublish).toHaveBeenCalledWith([1, 2], "店铺甲", "US", "核对凭据", undefined);
     expect(api.startPublish).toHaveBeenCalledTimes(1);
+  });
+
+  it("续跑需要核对凭据，明确带回批次编号且不重复提交", async () => {
+    usePublishStore.setState({ queue: null });
+    await expect(state().start([9], "店铺甲", "US", "", 15)).rejects.toThrow("确认信息");
+    expect(api.startPublish).not.toHaveBeenCalled();
+    vi.mocked(api.startPublish).mockResolvedValue({ ...running, batchId: 15 });
+    vi.mocked(api.getQueue).mockResolvedValue({ ...finished, batchId: 15 });
+    const pending = state().start([9], "店铺甲", "US", "核对凭据", 15);
+    await expect(state().start([9], "店铺甲", "US", "核对凭据", 15)).rejects.toThrow("请等待");
+    await pending;
+    expect(api.startPublish).toHaveBeenCalledWith([9], "店铺甲", "US", "核对凭据", 15);
+    expect(api.startPublish).toHaveBeenCalledTimes(1);
+    expect(state().queue?.batchId).toBe(15);
   });
 
   it("提交回执丢失时查询进度，拦住重复点击", async () => {

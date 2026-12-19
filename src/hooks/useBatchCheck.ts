@@ -26,6 +26,7 @@ export function useBatchCheck() {
     kind: K,
     ids: number[],
     path = "",
+    resumeBatchId?: number,
   ): Promise<BatchResults[K] | null> {
     if (active.current) return null;
     const controller = new AbortController();
@@ -40,12 +41,25 @@ export function useBatchCheck() {
       phase: "checking",
     });
     try {
-      const result = await runBatch(kind, ids, path, controller.signal, (next) => {
-        if (active.current === controller) setProgress(next);
-      });
+      const result = await runBatch(
+        kind,
+        ids,
+        path,
+        controller.signal,
+        (next) => {
+          if (active.current === controller) setProgress(next);
+        },
+        resumeBatchId,
+      );
       if (active.current !== controller) return null;
       if (!result)
-        showInfo(kind === "export" ? "已取消导出，目标文件未改动" : "已取消校验，保留本次勾选");
+        showInfo(
+          resumeBatchId
+            ? "已取消核对，未开始款保持不变"
+            : kind === "export"
+              ? "已取消导出，目标文件未改动"
+              : "已取消校验，保留本次勾选",
+        );
       return result;
     } finally {
       if (active.current === controller) {

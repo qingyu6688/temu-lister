@@ -44,7 +44,7 @@ export function PublishDialog({ plan, onClose, onLocate, onCheck }: PublishDialo
     setBusy(true);
     setError("");
     try {
-      await start(readyIds, template.shopId, template.site, plan.planToken);
+      await start(readyIds, template.shopId, template.site, plan.planToken, plan.resumeBatchId);
       onClose();
     } catch (reason) {
       submitting.current = false;
@@ -80,8 +80,14 @@ export function PublishDialog({ plan, onClose, onLocate, onCheck }: PublishDialo
     <Dialog
       open
       onClose={close}
-      title={busy ? "正在提交发布任务" : "确认发布"}
-      description={`共选 ${items.length} 款，跳过 ${batch.problems.length} 款，实际提交 ${readyIds.length} 款。筛选和翻页不改变提交范围。`}
+      title={
+        busy
+          ? "正在提交发布任务"
+          : plan.resumeBatchId
+            ? `确认续跑 · 发布批次 #${plan.resumeBatchId}`
+            : "确认发布"
+      }
+      description={`${plan.resumeBatchId ? "本次核对未开始款" : "共选"} ${items.length} 款，跳过 ${batch.problems.length} 款，实际提交 ${readyIds.length} 款。筛选和翻页不改变提交范围。`}
       className="w-[900px]"
       footer={
         busy ? null : (

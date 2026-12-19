@@ -16,7 +16,13 @@ interface PublishState {
   syncing: boolean;
   /** 每次队列推进或同步后加一，任务列表据此刷新 */
   revision: number;
-  start: (ids: number[], shopId: string, site: string, planToken?: string) => Promise<void>;
+  start: (
+    ids: number[],
+    shopId: string,
+    site: string,
+    planToken?: string,
+    resumeBatchId?: number,
+  ) => Promise<void>;
   stop: () => Promise<void>;
   watch: () => Promise<void>;
   sync: () => Promise<void>;
@@ -32,7 +38,8 @@ export const usePublishStore = create<PublishState>((set, get) => {
     const previous = get().queue;
     const changed =
       (previous || queue.total > 0) &&
-      (queue.done !== previous?.done ||
+      (queue.batchId !== previous?.batchId ||
+        queue.done !== previous?.done ||
         queue.running !== previous?.running ||
         queue.current !== previous?.current);
     set((state) => ({
@@ -49,13 +56,16 @@ export const usePublishStore = create<PublishState>((set, get) => {
     syncing: false,
     revision: 0,
 
-    start: async (ids, shopId, site, planToken) => {
+    start: async (ids, shopId, site, planToken, resumeBatchId) => {
+      if (resumeBatchId !== undefined && !planToken) {
+        throw new Error("续跑确认信息不完整，请重新核对未开始款。");
+      }
       if (starting || stopping || get().syncing || get().queue?.running || get().queueError) {
         throw new Error("请等待发布队列和回查结束，确认进度后再试。");
       }
       starting = true;
       try {
-        apply(await api.startPublish(ids, shopId, site, planToken));
+        apply(await api.startPublish(ids, shopId, site, planToken, resumeBatchId));
       } catch (error) {
         // 提交可能已经到达后端。恢复前只允许查询进度，不重试提交。
         set({ queueError: "正在重新核对发布进度" });
